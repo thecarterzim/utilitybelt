@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { BookOpen, ChevronDown, Link as LinkIcon, Pencil, Plus, Search } from "lucide-react";
+import { BookOpen, ChevronDown, Link as LinkIcon, Pencil, Plus, Search, Sparkles } from "lucide-react";
 import { EmptyState } from "@/components/EmptyState";
 import { RecipePhoto } from "@/components/RecipePhoto";
 import { SourceBadge } from "@/components/SourceBadge";
@@ -21,6 +21,7 @@ export function RecipesView({
   onOpen,
   onAdd,
   onImport,
+  onDescribe,
   onManageIngredients,
 }: {
   recipes: Recipe[];
@@ -32,6 +33,7 @@ export function RecipesView({
   onOpen: (id: string) => void;
   onAdd: () => void;
   onImport: () => void;
+  onDescribe: () => void;
   onManageIngredients: () => void;
 }) {
   const [sortMode, setSortMode] = useState<SortMode>("name");
@@ -96,6 +98,19 @@ export function RecipesView({
                   <span>
                     <span className="block text-sm font-semibold text-stone-900">From a link</span>
                     <span className="block text-xs text-black/50">Instagram, a website, or a photo</span>
+                  </span>
+                </button>
+                <button
+                  onClick={() => {
+                    setAddOpen(false);
+                    onDescribe();
+                  }}
+                  className="w-full flex items-start gap-3 px-3 py-2.5 rounded-xl text-left hover:bg-black/[0.04]"
+                >
+                  <Sparkles size={16} className="mt-0.5 text-[#0f4a35] flex-shrink-0" />
+                  <span>
+                    <span className="block text-sm font-semibold text-stone-900">Describe it</span>
+                    <span className="block text-xs text-black/50">A few words; AI writes it and makes a photo</span>
                   </span>
                 </button>
                 <button

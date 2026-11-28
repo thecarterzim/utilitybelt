@@ -96,6 +96,7 @@ type View =
   | "shoppingList"
   | "ingredientLibrary"
   | "importRecipe"
+  | "describeRecipe"
   | "tidyRecipe";
 
 // Shopping fields left undefined are left untouched on update.
@@ -659,12 +660,15 @@ export default function LarderApp({
               setView("addRecipe");
             }}
             onImport={() => setView("importRecipe")}
+            onDescribe={() => setView("describeRecipe")}
             onManageIngredients={() => setView("ingredientLibrary")}
           />
         )}
 
-        {view === "importRecipe" && (
+        {(view === "importRecipe" || view === "describeRecipe") && (
           <ImportRecipeView
+            key={view}
+            mode={view === "describeRecipe" ? "describe" : "import"}
             onImport={importRecipe}
             onDone={(recipeId) => {
               setSelectedRecipeId(recipeId);
@@ -824,6 +828,7 @@ function NavItems({
               view === "addRecipe" ||
               view === "ingredientLibrary" ||
               view === "importRecipe" ||
+              view === "describeRecipe" ||
               view === "tidyRecipe"));
         return (
           <button
@@ -913,6 +918,7 @@ function validateImportPayload(
         ingredients: r.ingredients as ImportIngredient[],
         sourceUrl: typeof r.sourceUrl === "string" ? r.sourceUrl : null,
         prepSteps: typeof r.prepSteps === "string" ? r.prepSteps : "",
+        imageUrl: typeof r.imageUrl === "string" && /^https?:\/\//.test(r.imageUrl) ? r.imageUrl : undefined,
       },
       newIngredients: newIngredients as NewLibraryIngredientInput[],
     },
@@ -974,11 +980,14 @@ async function fileToSmartImage(file: File): Promise<SmartImage> {
 }
 
 function ImportRecipeView({
+  mode = "import",
   onImport,
   onDone,
   onCancel,
   onWriteOwn,
 }: {
+  // "describe": a few words in, Claude writes the recipe and AI makes a photo.
+  mode?: "import" | "describe";
   onImport: (payload: RecipeImportPayload) => Promise<{ recipeId: string } | null>;
   onDone: (recipeId: string) => void;
   onCancel: () => void;
@@ -1031,6 +1040,21 @@ function ImportRecipeView({
 
   const canRunSmart = Boolean(smartUrl.trim() || smartText.trim() || smartImages.length > 0);
 
+  const [describeText, setDescribeText] = useState("");
+  async function runDescribe() {
+    if (parsing || !describeText.trim()) return;
+    setParseError(null);
+    setParsing(true);
+    const result = await requestParse({ describe: true, text: describeText.trim() });
+    setParsing(false);
+    if (!result.ok) {
+      setParseError(result.error);
+      return;
+    }
+    setParseNotes(result.notes);
+    setPayload(result.payload);
+  }
+
   async function confirmImport() {
     if (!payload) return;
     setImporting(true);
@@ -1044,9 +1068,39 @@ function ImportRecipeView({
       <button onClick={onCancel} className="flex items-center gap-1 text-stone-500 text-sm mb-4 hover:text-stone-800">
         <ChevronLeft size={16} /> Back to recipes
       </button>
-      <h1 className="font-display text-2xl text-stone-900 mb-5">Add a recipe</h1>
+      <h1 className="font-display text-2xl text-stone-900 mb-5">{mode === "describe" ? "Describe a recipe" : "Add a recipe"}</h1>
 
-      {!payload ? (
+      {!payload && mode === "describe" ? (
+        <div className="bg-amber-50 border border-stone-200 rounded-2xl p-6 sm:p-8">
+          <p className="text-stone-600 text-sm mb-4">
+            Say what it is and what goes in it. AI fills in the amounts, temperatures, steps and a photo, and you check it
+            all before it&apos;s saved.
+          </p>
+          <textarea
+            autoFocus
+            value={describeText}
+            onChange={(e) => setDescribeText(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) runDescribe();
+            }}
+            placeholder="e.g. Roasted veggies for Leighton: baby potatoes, carrots and zucchini, just salt, pepper and garlic"
+            rows={4}
+            disabled={parsing}
+            className="w-full px-3.5 py-3 rounded-lg border border-stone-200 bg-white text-base sm:text-sm focus:outline-none focus:ring-2 focus:ring-emerald-700"
+          />
+          {parseError && <p className="text-sm text-orange-700 mt-3">{parseError}</p>}
+          <div className="flex items-center justify-end gap-3 mt-4">
+            {parsing && <span className="text-sm text-stone-500">Writing the recipe and making a photo… about 30 seconds</span>}
+            <button
+              onClick={runDescribe}
+              disabled={parsing || !describeText.trim()}
+              className="flex items-center gap-1.5 bg-[#0f4a35] text-white text-sm font-semibold px-5 py-2.5 rounded-full disabled:opacity-40"
+            >
+              <Sparkles size={15} /> {parsing ? "Creating…" : "Create recipe"}
+            </button>
+          </div>
+        </div>
+      ) : !payload ? (
         <div className="bg-amber-50 border border-stone-200 rounded-2xl p-6 sm:p-8">
           <p className="text-stone-600 text-sm mb-5">
             Paste a link from Instagram or any recipe site. If a site won&apos;t share the recipe, add a screenshot or the

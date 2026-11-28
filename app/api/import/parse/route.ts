@@ -1,11 +1,14 @@
 import { NextResponse } from "next/server";
 import { fetchRecipeSource } from "@/lib/server/fetch-recipe-source";
+import { generateRecipePhoto, recipePhotoPrompt } from "@/lib/server/generate-recipe-photo";
 import { parseRecipe } from "@/lib/server/parse-recipe";
 import type { ParseImage } from "@/lib/server/parse-recipe";
 import { createAdminClient } from "@/lib/supabase/server";
 import type { LibraryIngredient } from "@/lib/types";
 
 // POST { url?: string, text?: string, images?: [{ mediaType, data }] }
+//   or { describe: true, text: string } to have Claude write a recipe from a
+//      short description and AI Gateway make its photo
 //   or { handwritten: true, text: string, sourceUrl?: string } to tidy up a
 //      recipe typed into the app (the link is kept, not fetched)
 //   -> { payload: RecipeImportPayload, notes: string, source: {...} }
@@ -30,7 +33,7 @@ async function loadLibrary(): Promise<LibraryIngredient[]> {
 }
 
 export async function POST(request: Request) {
-  let body: { url?: unknown; text?: unknown; images?: unknown; handwritten?: unknown; sourceUrl?: unknown };
+  let body: { url?: unknown; text?: unknown; images?: unknown; handwritten?: unknown; describe?: unknown; sourceUrl?: unknown };
   try {
     body = await request.json();
   } catch {
@@ -50,6 +53,27 @@ export async function POST(request: Request) {
 
   if (!url && !pastedText && images.length === 0) {
     return NextResponse.json({ error: "Give me a link, some text, or a photo." }, { status: 400 });
+  }
+
+  // Describe-a-recipe: Claude writes the whole recipe from a few words, then
+  // AI Gateway makes a photo for it. A failed photo doesn't fail the recipe;
+  // the reason goes into the review notes instead.
+  if (body.describe === true) {
+    if (!pastedText) return NextResponse.json({ error: "Describe the recipe first." }, { status: 400 });
+    try {
+      const library = await loadLibrary();
+      const result = await parseRecipe({ text: pastedText, sourceKind: "described" }, library);
+      const ingredientNames = result.payload.recipe.ingredients
+        .filter((i) => !i.isSectionHeader)
+        .map((i) => i.name);
+      const photo = await generateRecipePhoto(recipePhotoPrompt(result.payload.recipe.name, ingredientNames));
+      if ("url" in photo) result.payload.recipe.imageUrl = photo.url;
+      const notes = "error" in photo ? [result.notes, photo.error].filter(Boolean).join(" ") : result.notes;
+      return NextResponse.json({ ...result, notes, source: { kind: "described" } });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : "Something went wrong.";
+      return NextResponse.json({ error: message }, { status: 500 });
+    }
   }
 
   if (body.handwritten === true) {

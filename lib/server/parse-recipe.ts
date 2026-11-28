@@ -24,7 +24,7 @@ export type ParseInput = {
   text?: string;
   images?: ParseImage[];
   sourceUrl?: string | null;
-  sourceKind?: "instagram" | "web" | "text" | "photo" | "handwritten";
+  sourceKind?: "instagram" | "web" | "text" | "photo" | "handwritten" | "described";
 };
 
 export type ParseResult = {
@@ -175,6 +175,18 @@ Two exceptions to extracting only what's written:
 - If an ingredient has no amount, suggest a typical amount for the stated servings.
 In notes, name the ingredients you added and the amounts you suggested, and flag anything that doesn't add up (e.g. a step that uses an ingredient the recipe name or list contradicts).`;
 
+// A recipe described in a few words ("roasted veggies for Leighton: baby
+// potatoes, carrots, zucchini, salt, pepper, garlic"). Here writing the
+// missing parts is the whole job — the one mode where Claude chooses amounts,
+// temperatures and times — so notes must say what it chose.
+const DESCRIBED_INTRO = `Here is a short description of a recipe someone wants in their recipe app. Write the complete recipe from it.
+
+- Keep exactly the dish, ingredients and seasonings they named; don't swap or upgrade them. You may add only what the method genuinely needs and they'd obviously expect (e.g. oil to roast with, salt if they said "seasoned").
+- Choose sensible amounts for the servings they mention (4 if they don't say), and real temperatures, times, pan sizes and doneness cues for each step.
+- Give it a short, plain name in Title Case that matches what they described (keep a person's name if they used one, e.g. "Leighton's Roasted Veggies").
+- Pick the category that fits (a side for a child counts as Snack only if they say snack; otherwise Dinner).
+- In notes, briefly say what you chose that they didn't specify (amounts, temperature, time, anything you added).`;
+
 export async function parseRecipe(input: ParseInput, library: LibraryIngredient[]): Promise<ParseResult> {
   if (!process.env.ANTHROPIC_API_KEY) {
     throw new Error("Missing ANTHROPIC_API_KEY — add it to .env.local to use recipe import.");
@@ -192,6 +204,8 @@ export async function parseRecipe(input: ParseInput, library: LibraryIngredient[
   const intro =
     input.sourceKind === "handwritten"
       ? HANDWRITTEN_INTRO
+      : input.sourceKind === "described"
+      ? DESCRIBED_INTRO
       : input.sourceKind === "instagram"
       ? "Here is the caption of an Instagram post. Extract the recipe from it."
       : input.sourceKind === "web"
