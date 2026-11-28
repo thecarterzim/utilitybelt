@@ -2,6 +2,7 @@
 
 import { useMemo, useState } from "react";
 import { ChefHat, Check, Copy, Plus, RefreshCw, Search, ShoppingCart, X } from "lucide-react";
+import { RecipePhoto } from "@/components/RecipePhoto";
 import { CATEGORIES, CATEGORY_STYLE, WEEK_BUCKETS } from "@/lib/constants";
 import { parseInstructionSteps } from "@/lib/helpers";
 import type { Recipe, WeekBucket, WeekItem } from "@/lib/types";
@@ -96,11 +97,16 @@ export function WeekView({
                 {entries.map(({ item, recipe }) => (
                   <div
                     key={item.id}
-                    className="flex items-center gap-2 bg-white border border-stone-200 rounded-xl pl-3 pr-1.5 py-1.5"
+                    className="flex items-center gap-2 bg-white border border-stone-200 rounded-xl pl-1.5 pr-1.5 py-1.5"
                   >
+                    <RecipePhoto
+                      src={recipe.imageUrl}
+                      alt=""
+                      className="w-9 h-9 rounded-lg object-cover flex-shrink-0"
+                    />
                     <button
                       onClick={() => onOpenRecipe(recipe.id)}
-                      className="flex-1 text-left text-sm text-stone-800 hover:text-emerald-800 truncate"
+                      className="flex-1 min-w-0 pl-1.5 text-left text-sm text-stone-800 hover:text-emerald-800 truncate"
                       title="Open recipe"
                     >
                       {recipe.name}
@@ -148,9 +154,14 @@ export function WeekView({
                       return (
                         <div key={item.id} className="bg-white border border-stone-200 rounded-xl p-3">
                           <div className="flex items-center justify-between gap-2 mb-1">
+                            <RecipePhoto
+                              src={recipe.imageUrl}
+                              alt=""
+                              className="w-12 h-12 rounded-lg object-cover flex-shrink-0"
+                            />
                             <button
                               onClick={() => onOpenRecipe(recipe.id)}
-                              className="font-medium text-sm text-stone-900 hover:text-emerald-800 text-left"
+                              className="flex-1 min-w-0 font-medium text-sm text-stone-900 hover:text-emerald-800 text-left"
                             >
                               {recipe.name}
                             </button>
@@ -288,7 +299,8 @@ function WeekRecipePicker({
                 disabled={added}
                 className="w-full flex items-center justify-between gap-3 bg-white border border-stone-200 rounded-xl px-3 py-2.5 text-left disabled:opacity-60"
               >
-                <div className="min-w-0">
+                <RecipePhoto src={r.imageUrl} alt="" className="w-10 h-10 rounded-lg object-cover flex-shrink-0" />
+                <div className="min-w-0 flex-1">
                   <p className="text-sm text-stone-800 truncate">{r.name}</p>
                   <span className={`inline-block text-[10px] font-medium px-1.5 py-0.5 rounded-full mt-0.5 ${CATEGORY_STYLE[r.category] ?? "bg-stone-200 text-stone-700"}`}>
                     {r.category}

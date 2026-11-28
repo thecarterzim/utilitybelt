@@ -3,6 +3,7 @@
 import { useState } from "react";
 import type { FormEvent } from "react";
 import { BookOpen, CalendarDays, ChefHat, Plus } from "lucide-react";
+import { RecipePhoto } from "@/components/RecipePhoto";
 import { WEEK_BUCKETS } from "@/lib/constants";
 import type { Recipe, WeekItem } from "@/lib/types";
 
@@ -105,6 +106,7 @@ export function HomeView({
                         onClick={() => onOpenRecipe(r.id)}
                         className="text-left text-[15px] font-semibold text-stone-900 hover:text-[#0f4a35] flex items-center gap-2"
                       >
+                        <RecipePhoto src={r.imageUrl} alt="" className="w-8 h-8 rounded-md object-cover flex-shrink-0" />
                         {r.name}
                         {b.prepDay && <ChefHat size={13} className="text-[#b0430c] flex-shrink-0" />}
                       </button>
