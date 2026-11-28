@@ -23,16 +23,29 @@ export type Ingredient = {
   isSectionHeader?: boolean;
 };
 
-// A shared ingredient library entry. The only thing it carries beyond a
-// canonical name is the pantry-staple flag.
+// A shared ingredient library entry: a canonical name plus how it's shopped
+// for (staple or not, which store section, what one purchase holds).
 export type LibraryIngredient = {
   id: string;
   name: string;
-  // Pantry staples (salt, oil, spices you always have) get skipped when
-  // building the shopping list from the week. This is the only place it's
-  // set — edited here or when first saving a new ingredient to the library
-  // — a recipe's own ingredient line has no override for it.
+  // Pantry staples (salt, oil, spices you always have) stay off the to-buy
+  // list; the shopping list shows them in their own "check you have these"
+  // section instead. Set here or when first saving a new ingredient to the
+  // library — a recipe's own ingredient line has no override for it.
   pantryStaple: boolean;
+  // Trader Joe's section (one of SHOPPING_SECTIONS); null = "Other".
+  section?: string | null;
+  // What you buy and how much of a recipe unit it holds, e.g. "box" holds
+  // 3 count (pouches), "bag" holds 12 oz. All three set, or none.
+  buyLabel?: string | null;
+  buySize?: number | null;
+  buySizeUnit?: string | null;
+};
+
+// A weekly regular: put on the shopping list every new week (eggs, milk…).
+export type ShoppingRegular = {
+  id: string;
+  name: string;
 };
 
 export type Recipe = {
@@ -74,8 +87,9 @@ export type ShoppingItem = {
   // "Already have it" — off the to-buy list, but kept so a rebuild from the
   // week doesn't bring it back.
   have: boolean;
-  // "recipe" items are regenerated from the week; "manual" ones were typed in.
-  source: "recipe" | "manual";
+  // "recipe" items are regenerated from the week; "manual" ones were typed
+  // in; "regular" ones come from the weekly regulars.
+  source: "recipe" | "manual" | "regular";
 };
 
 // ---------- Recipe import ----------
@@ -101,6 +115,10 @@ export type NewLibraryIngredientInput = {
   ref: string;
   name: string;
   pantryStaple?: boolean;
+  section?: string | null;
+  buyLabel?: string | null;
+  buySize?: number | null;
+  buySizeUnit?: string | null;
 };
 
 export type RecipeImportPayload = {

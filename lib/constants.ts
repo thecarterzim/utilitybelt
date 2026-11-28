@@ -4,6 +4,22 @@ export const UNITS = ["g", "oz", "kg", "lb", "ml", "l", "cup", "tbsp", "tsp", "c
 
 export const CATEGORIES = ["Breakfast", "Lunch", "Dinner", "Snack", "Dessert"];
 
+// Trader Joe's store sections, in the order the shopping list shows them
+// (roughly the walk through the store). An ingredient with no section, or a
+// hand-typed item that doesn't match one, lands in "Other".
+export const SHOPPING_SECTIONS = [
+  "Produce",
+  "Meat & Seafood",
+  "Dairy & Eggs",
+  "Refrigerated",
+  "Bakery & Tortillas",
+  "Pantry",
+  "Spices & Oils",
+  "Frozen",
+  "Other",
+] as const;
+export type ShoppingSection = (typeof SHOPPING_SECTIONS)[number];
+
 export const CATEGORY_STYLE: Record<string, string> = {
   Breakfast: "bg-amber-200 text-amber-900",
   Lunch: "bg-emerald-200 text-emerald-900",

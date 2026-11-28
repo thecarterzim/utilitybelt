@@ -4,7 +4,7 @@
 import Anthropic from "@anthropic-ai/sdk";
 import { zodOutputFormat } from "@anthropic-ai/sdk/helpers/zod";
 import { z } from "zod";
-import { CATEGORIES, UNITS } from "@/lib/constants";
+import { CATEGORIES, SHOPPING_SECTIONS, UNITS } from "@/lib/constants";
 import { generateId } from "@/lib/helpers";
 import type {
   ImportIngredient,
@@ -43,6 +43,12 @@ const DraftIngredient = z.object({
   // Only meaningful for new ingredients: whether it's the sort of thing
   // that's always on hand (salt, oil, dried spices).
   pantryStaple: z.boolean(),
+  // Only meaningful for new ingredients: where it's found at Trader Joe's,
+  // and what one purchase holds (buyLabel "" / buySize 0 when unsure).
+  section: z.enum(SHOPPING_SECTIONS as unknown as [string, ...string[]]),
+  buyLabel: z.string(),
+  buySize: z.number(),
+  buySizeUnit: z.enum(UNITS as [string, ...string[]]),
   // Carries a hand-typed recipe's flexible ("swap in what you like")
   // ingredients through a tidy-up. Always "fixed" for anything else.
   flex: z.enum(["fixed", "flexible", "flexible_off"]),
@@ -74,6 +80,7 @@ Rules for ingredients:
 - unit must be one of: ${UNITS.join(", ")}. Use "count" for whole items (eggs, lemons, garlic cloves, pitas), "can" for cans, "unit" only when nothing else fits.
 - Match each ingredient against the library below. Use a library id only when it is clearly the same thing to buy (case and plural differences are fine; "Olive Oil" matches "olive oil"; "Extra Virgin Olive Oil" does NOT match "Olive Oil"). Otherwise libraryId null.
 - pantryStaple is true only for new ingredients that are basics always on hand: salt, pepper, cooking oils, dried spices and herbs, vinegars, baking soda/powder, common condiments. Fresh produce, proteins, dairy and anything perishable are false.
+- For new ingredients also set where it's found at Trader Joe's — section, one of: ${SHOPPING_SECTIONS.join(", ")} — and what one purchase holds, in the same kind of unit recipes measure it in: buyLabel is the package word ("can", "box", "bag", "bunch", "head", "tub", "jar", "bottle", "pack", "block", "lb"), buySize how much of buySizeUnit it holds. Examples: Black Beans → "can", 1, "can"; Garlic Cloves → "head", 10, "count"; Broccoli Florets → "bag", 12, "oz"; Plain Greek Yogurt → "tub", 3.5, "cup"; Lemon → "count", 1, "count". If unsure, buyLabel "" and buySize 0. For matched library ingredients and sections use section "Other", buyLabel "", buySize 0, buySizeUnit "count".
 - flex is "fixed" unless the line is marked "[flexible]" (→ "flexible") or "[flexible, off by default]" (→ "flexible_off"); only recipes typed into the app carry those markers.
 
 Instructions: one clear step per array entry, in order, in your own words but keeping every temperature, time and quantity exact. If a step belongs to a section, prefix it with the section title in square brackets and upper case, e.g. "[SAUCE] Whisk everything together.".
@@ -122,6 +129,10 @@ function draftToPayload(draft: RecipeDraftT, library: LibraryIngredient[], sourc
           ref,
           name,
           pantryStaple: line.pantryStaple,
+          section: line.section === "Other" ? null : line.section,
+          buyLabel: line.buyLabel.trim() && line.buySize > 0 ? line.buyLabel.trim() : null,
+          buySize: line.buyLabel.trim() && line.buySize > 0 ? line.buySize : null,
+          buySizeUnit: line.buyLabel.trim() && line.buySize > 0 ? line.buySizeUnit : null,
         });
       }
       newIngredientRef = ref;

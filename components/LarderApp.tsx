@@ -1,7 +1,7 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
-import type { ChangeEvent, Dispatch, FormEvent, PointerEvent as ReactPointerEvent, ReactNode, SetStateAction } from "react";
+import { useEffect, useRef, useState } from "react";
+import type { ChangeEvent, Dispatch, PointerEvent as ReactPointerEvent, ReactNode, SetStateAction } from "react";
 import {
   Home as HomeIcon,
   BookOpen,
@@ -12,10 +12,8 @@ import {
   Trash2,
   Pencil,
   ChevronLeft,
-  ChevronDown,
   Search,
   Printer,
-  Check,
   Package,
   Shuffle,
   Star,
@@ -29,8 +27,12 @@ import {
 } from "lucide-react";
 import {
   addManualShoppingItemAction,
+  addRegularsToShoppingListAction,
+  addShoppingRegularAction,
   addWeekItemAction,
   clearCheckedShoppingItemsAction,
+  clearShoppingListAction,
+  removeShoppingRegularAction,
   deleteLibraryIngredientAction,
   deleteRecipeAction,
   importRecipeAction,
@@ -46,14 +48,15 @@ import {
 } from "@/app/actions";
 import { ConfirmModal } from "@/components/ConfirmModal";
 import CookingMode from "@/components/CookingMode";
-import { EmptyState } from "@/components/EmptyState";
 import { HomeView } from "@/components/HomeView";
 import { RecipePhoto } from "@/components/RecipePhoto";
 import { RecipesView } from "@/components/RecipesView";
+import { ShoppingListView } from "@/components/ShoppingListView";
 import { WeekView } from "@/components/WeekView";
 import {
   CATEGORIES,
   CATEGORY_STYLE,
+  SHOPPING_SECTIONS,
   UNITS,
 } from "@/lib/constants";
 import {
@@ -75,6 +78,7 @@ import type {
   Recipe,
   RecipeImportPayload,
   ShoppingItem,
+  ShoppingRegular,
   WeekBucket,
   WeekItem,
 } from "@/lib/types";
@@ -90,9 +94,14 @@ type View =
   | "importRecipe"
   | "tidyRecipe";
 
+// Shopping fields left undefined are left untouched on update.
 type LibraryIngredientInput = {
   name: string;
   pantryStaple: boolean;
+  section?: string | null;
+  buyLabel?: string | null;
+  buySize?: number | null;
+  buySizeUnit?: string | null;
 };
 
 function useToast(): [string | null, (msg: string) => void] {
@@ -111,6 +120,7 @@ export default function LarderApp({
   initialShoppingList,
   initialIngredientLibrary,
   initialWeekItems,
+  initialRegulars = [],
   initialView,
   initialRecipeId,
 }: {
@@ -118,6 +128,7 @@ export default function LarderApp({
   initialShoppingList: ShoppingItem[];
   initialIngredientLibrary: LibraryIngredient[];
   initialWeekItems: WeekItem[];
+  initialRegulars?: ShoppingRegular[];
   initialView?: View;
   // Deep link straight to one recipe (/recipe/<id>) — used by Trello cards.
   initialRecipeId?: string | null;
@@ -128,6 +139,7 @@ export default function LarderApp({
     initialIngredientLibrary
   );
   const [weekItems, setWeekItems] = useState<WeekItem[]>(initialWeekItems);
+  const [regulars, setRegulars] = useState<ShoppingRegular[]>(initialRegulars);
   const [confirmNewWeek, setConfirmNewWeek] = useState(false);
 
   const startOnRecipe = Boolean(initialRecipeId && initialRecipes.some((r) => r.id === initialRecipeId));
@@ -372,27 +384,70 @@ export default function LarderApp({
     }
   }
 
-  async function toggleShoppingItem(id: string) {
+  // The list shows one line per ingredient, which can be several stored
+  // rows (one per unit) — so these act on every row of the line.
+  async function toggleShoppingItems(ids: string[], checked: boolean) {
     const prev = shoppingList;
-    const next = shoppingList.map((i) => (i.id === id ? { ...i, checked: !i.checked } : i));
-    setShoppingList(next);
-    const item = next.find((i) => i.id === id);
+    const idSet = new Set(ids);
+    setShoppingList(shoppingList.map((i) => (idSet.has(i.id) ? { ...i, checked } : i)));
     try {
-      if (item) await toggleShoppingItemAction(id, item.checked);
+      await Promise.all(ids.map((id) => toggleShoppingItemAction(id, checked)));
     } catch {
       setShoppingList(prev);
       showToast("Couldn't update that item — try again.");
     }
   }
 
-  async function setShoppingItemHave(id: string, have: boolean) {
+  async function setShoppingItemsHave(ids: string[], have: boolean) {
     const prev = shoppingList;
-    setShoppingList(shoppingList.map((i) => (i.id === id ? { ...i, have, checked: false } : i)));
+    const idSet = new Set(ids);
+    setShoppingList(shoppingList.map((i) => (idSet.has(i.id) ? { ...i, have, checked: false } : i)));
     try {
-      await setShoppingItemHaveAction(id, have);
+      await Promise.all(ids.map((id) => setShoppingItemHaveAction(id, have)));
     } catch {
       setShoppingList(prev);
       showToast("Couldn't update that item — try again.");
+    }
+  }
+
+  async function clearShoppingList() {
+    const prev = shoppingList;
+    setShoppingList([]);
+    try {
+      await clearShoppingListAction();
+      showToast("Shopping list cleared.");
+    } catch {
+      setShoppingList(prev);
+      showToast("Couldn't clear the list — try again.");
+    }
+  }
+
+  async function addRegular(name: string) {
+    try {
+      const saved = await addShoppingRegularAction(name);
+      setRegulars((prev) => [...prev, saved]);
+    } catch {
+      showToast("Couldn't add that regular — try again.");
+    }
+  }
+
+  async function removeRegular(id: string) {
+    const prev = regulars;
+    setRegulars(regulars.filter((r) => r.id !== id));
+    try {
+      await removeShoppingRegularAction(id);
+    } catch {
+      setRegulars(prev);
+      showToast("Couldn't remove that regular — try again.");
+    }
+  }
+
+  async function addRegularsToList() {
+    try {
+      setShoppingList(await addRegularsToShoppingListAction());
+      showToast("Regulars added to the list.");
+    } catch {
+      showToast("Couldn't add the regulars — try again.");
     }
   }
 
@@ -403,7 +458,7 @@ export default function LarderApp({
     if (checkedIds.length === 0) return;
     const prev = shoppingList;
     const next = shoppingList
-      .filter((i) => !(i.checked && i.source === "manual"))
+      .filter((i) => !(i.checked && i.source !== "recipe"))
       .map((i) => (i.checked ? { ...i, checked: false, have: true } : i));
     setShoppingList(next);
     try {
@@ -651,18 +706,26 @@ export default function LarderApp({
         {view === "shoppingList" && (
           <ShoppingListView
             list={shoppingList}
-            onToggle={toggleShoppingItem}
-            onSetHave={setShoppingItemHave}
+            library={ingredientLibrary}
+            recipes={recipes}
+            weekItems={weekItems}
+            regulars={regulars}
+            onToggle={toggleShoppingItems}
+            onSetHave={setShoppingItemsHave}
             onRebuild={buildShoppingList}
             onClearChecked={clearCheckedItems}
+            onClearAll={clearShoppingList}
             onAdd={addManualShoppingItem}
+            onAddRegular={addRegular}
+            onRemoveRegular={removeRegular}
+            onAddRegularsToList={addRegularsToList}
           />
         )}
       </main>
 
       {confirmNewWeek && (
         <ConfirmModal
-          message="Start a new week? This clears every bucket and the recipe items on the shopping list. Things you added by hand and still need stay."
+          message="Start a new week? This clears every bucket and the recipe items on the shopping list, then adds your weekly regulars. Things you added by hand and still need stay."
           confirmLabel="Start new week"
           onCancel={() => setConfirmNewWeek(false)}
           onConfirm={startNewWeek}
@@ -2308,161 +2371,6 @@ function IngredientRow({
 
 /* ---------- Shopping List ---------- */
 
-function ShoppingListView({
-  list,
-  onToggle,
-  onSetHave,
-  onRebuild,
-  onClearChecked,
-  onAdd,
-}: {
-  list: ShoppingItem[];
-  onToggle: (id: string) => void;
-  onSetHave: (id: string, have: boolean) => void;
-  onRebuild: () => void;
-  onClearChecked: () => void;
-  onAdd: (name: string) => void;
-}) {
-  const [newItemName, setNewItemName] = useState("");
-  const [showHave, setShowHave] = useState(false);
-  const toBuy = useMemo(
-    () => list.filter((i) => !i.have).sort((a, b) => Number(a.checked) - Number(b.checked)),
-    [list]
-  );
-  const haveItems = list.filter((i) => i.have);
-  const checkedCount = toBuy.filter((i) => i.checked).length;
-
-  function submitAdd(e: FormEvent) {
-    e.preventDefault();
-    if (!newItemName.trim()) return;
-    onAdd(newItemName.trim());
-    setNewItemName("");
-  }
-
-  return (
-    <div>
-      <div className="flex items-end justify-between mb-5 flex-wrap gap-3">
-        <div>
-          <h1 className="font-display text-[32px] font-semibold tracking-tight text-stone-900">Shopping list</h1>
-          <p className="text-[13px] text-black/45 mt-1">
-            {toBuy.length} item{toBuy.length === 1 ? "" : "s"}
-            {checkedCount > 0 ? ` · ${checkedCount} checked` : ""}
-          </p>
-        </div>
-        <div className="flex items-center gap-2.5">
-          {checkedCount > 0 && (
-            <button
-              onClick={onClearChecked}
-              className="text-[13px] font-medium px-4 py-[11px] rounded-full bg-white border border-black/[0.09] text-orange-700"
-            >
-              Clear checked
-            </button>
-          )}
-          <button
-            onClick={onRebuild}
-            className="text-[13px] font-medium px-4 py-[11px] rounded-full bg-white border border-black/[0.09] text-black/65"
-          >
-            Rebuild from plan
-          </button>
-        </div>
-      </div>
-
-      <form onSubmit={submitAdd} className="flex gap-2.5 mb-5">
-        <input
-          value={newItemName}
-          onChange={(e) => setNewItemName(e.target.value)}
-          placeholder="Add an item…"
-          className="flex-1 h-12 px-[18px] rounded-full bg-[#f7f6f3] border border-black/[0.08] text-base sm:text-sm focus:outline-none focus:ring-2 focus:ring-emerald-700"
-        />
-        <button
-          type="submit"
-          disabled={!newItemName.trim()}
-          className="flex items-center gap-1.5 h-12 px-6 rounded-full bg-[#0f4a35] text-white text-sm font-semibold disabled:opacity-40"
-        >
-          <Plus size={15} /> Add
-        </button>
-      </form>
-
-      {list.length === 0 ? (
-        <EmptyState title="No shopping list yet" body="Plan some meals for the week, then build your list from there." />
-      ) : (
-        <>
-          {toBuy.length === 0 ? (
-            <p className="text-sm text-stone-500 bg-white border border-black/[0.07] rounded-2xl px-4 py-5 text-center">
-              Nothing left to buy.
-            </p>
-          ) : (
-            <div className="bg-white border border-black/[0.07] rounded-2xl divide-y divide-black/[0.06]">
-              {toBuy.map((item) => (
-                <div key={item.id} className="flex items-center">
-                  <button onClick={() => onToggle(item.id)} className="flex-1 min-w-0 flex items-center gap-3 pl-4 pr-2 py-3.5 text-left">
-                    <span
-                      className={`w-5 h-5 rounded-full border flex items-center justify-center flex-shrink-0 ${
-                        item.checked ? "bg-[#0f4a35] border-[#0f4a35]" : "border-black/20"
-                      }`}
-                    >
-                      {item.checked && <Check size={12} className="text-white" />}
-                    </span>
-                    <div className="flex-1 min-w-0">
-                      <p className={`text-sm ${item.checked ? "line-through text-black/35" : "text-stone-800"}`}>{item.name}</p>
-                      {item.recipes && item.recipes.length > 0 && (
-                        <p className="text-[11px] text-stone-400">for {item.recipes.join(", ")}</p>
-                      )}
-                    </div>
-                    {item.unit && (
-                      <span className={`text-sm font-medium whitespace-nowrap ${item.checked ? "text-stone-300" : "text-stone-600"}`}>
-                        {Math.round(item.quantity * 100) / 100} {item.unit}
-                      </span>
-                    )}
-                  </button>
-                  {/* Already in the kitchen: off the list without being "bought". */}
-                  {!item.checked && (
-                    <button
-                      onClick={() => onSetHave(item.id, true)}
-                      title="We already have this"
-                      className="mr-3 flex-shrink-0 text-[12px] font-medium px-3 py-2 rounded-full border border-black/[0.09] text-black/55 hover:text-black/80 hover:border-black/20"
-                    >
-                      Have it
-                    </button>
-                  )}
-                </div>
-              ))}
-            </div>
-          )}
-
-          {haveItems.length > 0 && (
-            <div className="mt-4">
-              <button
-                onClick={() => setShowHave((v) => !v)}
-                className="flex items-center gap-1.5 text-[13px] font-medium text-black/50 hover:text-black/75 px-1 py-2"
-              >
-                <ChevronDown size={15} className={`transition-transform ${showHave ? "" : "-rotate-90"}`} />
-                Already have · {haveItems.length}
-              </button>
-              {showHave && (
-                <div className="mt-1 bg-white/60 border border-black/[0.06] rounded-2xl divide-y divide-black/[0.05]">
-                  {haveItems.map((item) => (
-                    <div key={item.id} className="flex items-center gap-3 pl-4 pr-3 py-2.5">
-                      <p className="flex-1 min-w-0 text-sm text-black/45">{item.name}</p>
-                      <button
-                        onClick={() => onSetHave(item.id, false)}
-                        title="Put it back on the list"
-                        className="flex-shrink-0 text-[12px] font-medium px-3 py-1.5 rounded-full text-emerald-800 hover:bg-emerald-50"
-                      >
-                        Need it
-                      </button>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-          )}
-        </>
-      )}
-    </div>
-  );
-}
-
 /* ---------- Ingredient Library ---------- */
 
 function IngredientLibraryView({
@@ -2486,6 +2394,10 @@ function IngredientLibraryView({
   const [adding, setAdding] = useState(false);
   const [formName, setFormName] = useState("");
   const [formPantryStaple, setFormPantryStaple] = useState(false);
+  const [formSection, setFormSection] = useState("");
+  const [formBuyLabel, setFormBuyLabel] = useState("");
+  const [formBuySize, setFormBuySize] = useState("");
+  const [formBuySizeUnit, setFormBuySizeUnit] = useState("count");
   const [saving, setSaving] = useState(false);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
@@ -2498,6 +2410,10 @@ function IngredientLibraryView({
     setEditingId(null);
     setFormName("");
     setFormPantryStaple(false);
+    setFormSection("");
+    setFormBuyLabel("");
+    setFormBuySize("");
+    setFormBuySizeUnit("count");
     setAdding(true);
   }
 
@@ -2506,6 +2422,10 @@ function IngredientLibraryView({
     setEditingId(ing.id);
     setFormName(ing.name);
     setFormPantryStaple(ing.pantryStaple);
+    setFormSection(ing.section ?? "");
+    setFormBuyLabel(ing.buyLabel ?? "");
+    setFormBuySize(ing.buySize ? String(ing.buySize) : "");
+    setFormBuySizeUnit(ing.buySizeUnit ?? "count");
   }
 
   function cancelForm() {
@@ -2514,9 +2434,14 @@ function IngredientLibraryView({
   }
 
   function inputFor(): LibraryIngredientInput {
+    const size = parseFloat(formBuySize);
     return {
       name: formName.trim(),
       pantryStaple: formPantryStaple,
+      section: formSection || null,
+      buyLabel: formBuyLabel.trim() || null,
+      buySize: Number.isFinite(size) && size > 0 ? size : null,
+      buySizeUnit: formBuySizeUnit || null,
     };
   }
 
@@ -2539,7 +2464,7 @@ function IngredientLibraryView({
   }
 
   const form = (
-    <div className="flex flex-col sm:flex-row sm:items-center gap-2 px-4 py-3 bg-emerald-50/60">
+    <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center gap-2 px-4 py-3 bg-emerald-50/60">
       <input
         autoFocus
         value={formName}
@@ -2560,6 +2485,48 @@ function IngredientLibraryView({
         />
         Pantry staple
       </label>
+      <select
+        value={formSection}
+        onChange={(e) => setFormSection(e.target.value)}
+        title="Store section"
+        className="px-3 py-3 sm:py-2 rounded-lg border border-stone-200 bg-white text-base sm:text-sm text-stone-700"
+      >
+        <option value="">Section…</option>
+        {SHOPPING_SECTIONS.filter((s) => s !== "Other").map((s) => (
+          <option key={s} value={s}>
+            {s}
+          </option>
+        ))}
+      </select>
+      {/* What one purchase holds, e.g. 1 box = 3 count. */}
+      <div className="flex items-center gap-1.5 text-sm text-stone-500" title="What one purchase holds">
+        <span>1</span>
+        <input
+          value={formBuyLabel}
+          onChange={(e) => setFormBuyLabel(e.target.value)}
+          placeholder="box"
+          className="w-16 px-2 py-3 sm:py-2 rounded-lg border border-stone-200 bg-white text-base sm:text-sm"
+        />
+        <span>=</span>
+        <input
+          value={formBuySize}
+          onChange={(e) => setFormBuySize(e.target.value)}
+          inputMode="decimal"
+          placeholder="3"
+          className="w-14 px-2 py-3 sm:py-2 rounded-lg border border-stone-200 bg-white text-base sm:text-sm"
+        />
+        <select
+          value={formBuySizeUnit}
+          onChange={(e) => setFormBuySizeUnit(e.target.value)}
+          className="px-2 py-3 sm:py-2 rounded-lg border border-stone-200 bg-white text-base sm:text-sm"
+        >
+          {UNITS.map((u) => (
+            <option key={u} value={u}>
+              {u}
+            </option>
+          ))}
+        </select>
+      </div>
       <div className="flex gap-2 justify-end">
         <button onClick={cancelForm} className="px-3 py-2 rounded-full text-sm font-medium text-stone-600 hover:bg-stone-100">
           Cancel
@@ -2597,7 +2564,7 @@ function IngredientLibraryView({
       </div>
 
       <p className="text-sm text-stone-500 mb-4">
-        Pantry staples are things you always have (salt, oil, spices). They&apos;re skipped when a shopping list is built.
+        Pantry staples are things you always have (salt, oil, spices). They stay off the to-buy list and show under Staples instead. The section and &ldquo;1 box = 3 count&rdquo; buy size sort the shopping list by store aisle and turn recipe amounts into what to buy.
       </p>
 
       <div className="flex flex-col sm:flex-row sm:items-center gap-3 mb-5">
@@ -2642,7 +2609,16 @@ function IngredientLibraryView({
             <div key={ing.id}>{form}</div>
           ) : (
             <div key={ing.id} className="flex items-center justify-between gap-3 px-4 py-2.5">
-              <p className="text-sm font-medium text-stone-800 truncate">{ing.name}</p>
+              <div className="min-w-0">
+                <p className="text-sm font-medium text-stone-800 truncate">{ing.name}</p>
+                {(ing.section || ing.buyLabel) && (
+                  <p className="text-[11px] text-stone-400 truncate">
+                    {[ing.section, ing.buyLabel && ing.buySize ? `1 ${ing.buyLabel} = ${ing.buySize} ${ing.buySizeUnit}` : ""]
+                      .filter(Boolean)
+                      .join(" · ")}
+                  </p>
+                )}
+              </div>
               <div className="flex items-center gap-1 flex-shrink-0">
                 <button
                   onClick={() => togglePantry(ing)}
@@ -2662,7 +2638,7 @@ function IngredientLibraryView({
                 </button>
                 <button
                   onClick={() => startEdit(ing)}
-                  title="Rename"
+                  title="Edit"
                   className="w-8 h-8 flex items-center justify-center rounded-full text-stone-500 hover:bg-stone-100"
                 >
                   <Pencil size={14} />

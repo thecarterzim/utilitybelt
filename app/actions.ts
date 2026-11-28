@@ -8,6 +8,7 @@ import type {
   Recipe,
   RecipeImportPayload,
   ShoppingItem,
+  ShoppingRegular,
   WeekBucket,
   WeekItem,
 } from "@/lib/types";
@@ -56,7 +57,7 @@ function rowToShoppingItem(row: {
     recipes: row.recipe_names || [],
     checked: row.checked,
     have: Boolean(row.have),
-    source: row.source === "manual" ? "manual" : "recipe",
+    source: row.source === "manual" || row.source === "regular" ? row.source : "recipe",
   };
 }
 
@@ -172,8 +173,9 @@ export async function setShoppingItemHaveAction(id: string, have: boolean): Prom
   if (error) throw new Error(error.message);
 }
 
-// Bought items leave the list. Hand-added ones are deleted outright; recipe
-// ones become "have" instead, since a rebuild would otherwise put them back.
+// Bought items leave the list. Hand-added and regular ones are deleted
+// outright; recipe ones become "have" instead, since a rebuild would
+// otherwise put them back.
 export async function clearCheckedShoppingItemsAction(ids: string[]): Promise<void> {
   if (ids.length === 0) return;
   const supabase = createAdminClient();
@@ -181,7 +183,7 @@ export async function clearCheckedShoppingItemsAction(ids: string[]): Promise<vo
     .from("shopping_list_items")
     .delete()
     .in("id", ids)
-    .eq("source", "manual");
+    .in("source", ["manual", "regular"]);
   if (deleteError) throw new Error(deleteError.message);
   const { error: updateError } = await supabase
     .from("shopping_list_items")
@@ -192,17 +194,26 @@ export async function clearCheckedShoppingItemsAction(ids: string[]): Promise<vo
 }
 
 // The ingredients table still carries the old macro/unit-conversion
-// columns (all with defaults); only name and pantry_staple are read or
-// written any more.
+// columns (all with defaults); only the columns below are read or written.
 type IngredientLibraryRow = {
   id: string;
   name: string;
   pantry_staple: boolean;
+  section: string | null;
+  buy_label: string | null;
+  buy_size: number | string | null;
+  buy_size_unit: string | null;
 };
 
+// Shopping fields left undefined are left untouched on update, so a quick
+// edit (the pantry toggle, a rename) never wipes them.
 type LibraryIngredientInput = {
   name: string;
   pantryStaple: boolean;
+  section?: string | null;
+  buyLabel?: string | null;
+  buySize?: number | null;
+  buySizeUnit?: string | null;
 };
 
 function rowToLibraryIngredient(row: IngredientLibraryRow): LibraryIngredient {
@@ -210,12 +221,27 @@ function rowToLibraryIngredient(row: IngredientLibraryRow): LibraryIngredient {
     id: row.id,
     name: row.name,
     pantryStaple: Boolean(row.pantry_staple),
+    section: row.section ?? null,
+    buyLabel: row.buy_label ?? null,
+    buySize: row.buy_size == null ? null : Number(row.buy_size),
+    buySizeUnit: row.buy_size_unit ?? null,
   };
 }
 
 function libraryIngredientPayload(input: LibraryIngredientInput) {
+  // A buy size only means something with all three parts.
+  const hasBuy = input.buyLabel !== undefined || input.buySize !== undefined || input.buySizeUnit !== undefined;
+  const buyComplete = !!(input.buyLabel?.trim() && input.buySize && input.buySize > 0 && input.buySizeUnit);
   return {
     pantry_staple: input.pantryStaple,
+    ...(input.section !== undefined ? { section: input.section || null } : {}),
+    ...(hasBuy
+      ? {
+          buy_label: buyComplete ? input.buyLabel!.trim() : null,
+          buy_size: buyComplete ? input.buySize : null,
+          buy_size_unit: buyComplete ? input.buySizeUnit : null,
+        }
+      : {}),
   };
 }
 
@@ -296,6 +322,10 @@ export async function importRecipeAction(
     const saved = await saveLibraryIngredientAction({
       name: newIng.name,
       pantryStaple: newIng.pantryStaple ?? false,
+      section: newIng.section ?? null,
+      buyLabel: newIng.buyLabel ?? null,
+      buySize: newIng.buySize ?? null,
+      buySizeUnit: newIng.buySizeUnit ?? null,
     });
     refToId.set(newIng.ref, saved.id);
     createdIngredients.push(saved);
@@ -347,9 +377,10 @@ export async function removeWeekItemAction(id: string): Promise<void> {
   if (error) throw new Error(error.message);
 }
 
-// Clears the week's buckets and the recipe-derived shopping items. Items
-// added by hand ("manual") are left alone — same rule as a list rebuild —
-// unless they were marked "have", which only ever meant this week.
+// Clears the week's buckets and the recipe-derived shopping items, then puts
+// this week's regulars on the list. Items added by hand ("manual") are left
+// alone — same rule as a list rebuild — unless they were marked "have",
+// which only ever meant this week.
 export async function startNewWeekAction(): Promise<ShoppingItem[]> {
   const supabase = createAdminClient();
   const { error: weekError } = await supabase.from("week_items").delete().not("id", "is", null);
@@ -357,8 +388,52 @@ export async function startNewWeekAction(): Promise<ShoppingItem[]> {
   const { error: listError } = await supabase
     .from("shopping_list_items")
     .delete()
-    .or("source.eq.recipe,have.eq.true");
+    .or("source.eq.recipe,source.eq.regular,have.eq.true");
   if (listError) throw new Error(listError.message);
+  return addRegularsToShoppingListAction();
+}
+
+// Removes everything from the shopping list. A rebuild from the week brings
+// the recipe items back.
+export async function clearShoppingListAction(): Promise<void> {
+  const supabase = createAdminClient();
+  const { error } = await supabase.from("shopping_list_items").delete().not("id", "is", null);
+  if (error) throw new Error(error.message);
+}
+
+// ---------- Weekly regulars ----------
+
+export async function addShoppingRegularAction(name: string): Promise<ShoppingRegular> {
+  const supabase = createAdminClient();
+  const { data, error } = await supabase.from("shopping_regulars").insert({ name: name.trim() }).select().single();
+  if (error || !data) throw new Error(error?.message || "Couldn't add that regular.");
+  return { id: data.id, name: data.name };
+}
+
+export async function removeShoppingRegularAction(id: string): Promise<void> {
+  const supabase = createAdminClient();
+  const { error } = await supabase.from("shopping_regulars").delete().eq("id", id);
+  if (error) throw new Error(error.message);
+}
+
+// Puts every regular that isn't already on the to-buy list onto it, and
+// returns the whole list.
+export async function addRegularsToShoppingListAction(): Promise<ShoppingItem[]> {
+  const supabase = createAdminClient();
+  const [{ data: regulars, error: regError }, { data: current, error: curError }] = await Promise.all([
+    supabase.from("shopping_regulars").select("name").order("created_at"),
+    supabase.from("shopping_list_items").select("name, have"),
+  ]);
+  if (regError) throw new Error(regError.message);
+  if (curError) throw new Error(curError.message);
+  const onList = new Set((current || []).filter((row) => !row.have).map((row) => row.name.trim().toLowerCase()));
+  const toAdd = (regulars || []).filter((r) => !onList.has(r.name.trim().toLowerCase()));
+  if (toAdd.length > 0) {
+    const { error } = await supabase.from("shopping_list_items").insert(
+      toAdd.map((r) => ({ name: r.name.trim(), quantity: 1, unit: "", recipe_names: [], checked: false, source: "regular" }))
+    );
+    if (error) throw new Error(error.message);
+  }
   const { data, error } = await supabase.from("shopping_list_items").select("*").order("name");
   if (error) throw new Error(error.message);
   return (data || []).map(rowToShoppingItem);

@@ -31,7 +31,7 @@ create table if not exists shopping_list_items (
 -- by a rebuild so they don't get silently deleted.
 alter table shopping_list_items add column if not exists source text not null default 'recipe';
 alter table shopping_list_items drop constraint if exists shopping_list_items_source_check;
-alter table shopping_list_items add constraint shopping_list_items_source_check check (source in ('recipe', 'manual'));
+alter table shopping_list_items add constraint shopping_list_items_source_check check (source in ('recipe', 'manual', 'regular'));
 
 -- "Already have": off the to-buy list but kept, so a rebuild from the week
 -- doesn't bring it back. Cleared by "Start new week".
@@ -153,3 +153,19 @@ create table if not exists week_items (
 );
 alter table week_items enable row level security;
 grant all on public.week_items to service_role;
+
+-- Shopping list by store section, with buy-size amounts and weekly regulars
+-- (migration 2026-11-28). section is one of SHOPPING_SECTIONS in
+-- lib/constants.ts; buy_label "box" holds buy_size 3 of buy_size_unit "count".
+alter table ingredients add column if not exists section text;
+alter table ingredients add column if not exists buy_label text;
+alter table ingredients add column if not exists buy_size numeric;
+alter table ingredients add column if not exists buy_size_unit text;
+
+create table if not exists shopping_regulars (
+  id uuid primary key default gen_random_uuid(),
+  name text not null,
+  created_at timestamptz not null default now()
+);
+alter table shopping_regulars enable row level security;
+grant all on public.shopping_regulars to service_role;
