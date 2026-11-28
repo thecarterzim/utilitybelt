@@ -1,7 +1,8 @@
 "use server";
 
-import { generateId } from "@/lib/helpers";
+import { generateId, shoppingKey } from "@/lib/helpers";
 import { createAdminClient } from "@/lib/supabase/server";
+import { copyRemoteRecipeImage, isStoredRecipeImage, storeRecipeImage } from "@/lib/server/recipe-images";
 import type {
   LibraryIngredient,
   Recipe,
@@ -20,6 +21,7 @@ type RecipeRow = {
   instructions: string;
   source_url: string | null;
   prep_steps: string | null;
+  image_url: string | null;
 };
 
 function rowToRecipe(row: RecipeRow): Recipe {
@@ -32,6 +34,7 @@ function rowToRecipe(row: RecipeRow): Recipe {
     instructions: row.instructions,
     sourceUrl: row.source_url ?? null,
     prepSteps: row.prep_steps ?? "",
+    imageUrl: row.image_url ?? null,
   };
 }
 
@@ -42,6 +45,8 @@ function rowToShoppingItem(row: {
   unit: string;
   recipe_names: string[] | null;
   checked: boolean;
+  have: boolean;
+  source: string;
 }): ShoppingItem {
   return {
     id: row.id,
@@ -50,6 +55,8 @@ function rowToShoppingItem(row: {
     unit: row.unit,
     recipes: row.recipe_names || [],
     checked: row.checked,
+    have: Boolean(row.have),
+    source: row.source === "manual" ? "manual" : "recipe",
   };
 }
 
@@ -63,6 +70,9 @@ export async function saveRecipeAction(recipe: Recipe): Promise<Recipe> {
     instructions: recipe.instructions,
     source_url: recipe.sourceUrl?.trim() || null,
     prep_steps: recipe.prepSteps ?? "",
+    // Only written when the caller says something about the photo, so a
+    // save that doesn't know about it (e.g. a tidy-up) can't wipe it.
+    ...(recipe.imageUrl !== undefined ? { image_url: recipe.imageUrl || null } : {}),
   };
 
   const query = recipe.id
@@ -86,8 +96,18 @@ export async function syncShoppingListAction(
 ): Promise<ShoppingItem[]> {
   const supabase = createAdminClient();
 
+  // A rebuild recreates every recipe row, so carry over what's already been
+  // checked off or marked "have" (matched by name + unit). Otherwise editing
+  // a recipe mid-shop would uncheck everything and bring back what's on hand.
+  const { data: previous, error: previousError } = await supabase
+    .from("shopping_list_items")
+    .select("name, unit, checked, have")
+    .eq("source", "recipe");
+  if (previousError) throw new Error(previousError.message);
+  const previousState = new Map((previous || []).map((row) => [shoppingKey(row.name, row.unit), row]));
+
   // Only wipe recipe-derived items — manually/quick-added items are left
-  // alone so rebuilding the list from the meal plan doesn't erase them.
+  // alone so rebuilding the list from the week doesn't erase them.
   const { error: deleteError } = await supabase
     .from("shopping_list_items")
     .delete()
@@ -95,14 +115,18 @@ export async function syncShoppingListAction(
   if (deleteError) throw new Error(deleteError.message);
 
   if (items.length > 0) {
-    const payload = items.map((item) => ({
-      name: item.name,
-      quantity: item.quantity,
-      unit: item.unit,
-      recipe_names: item.recipes,
-      checked: item.checked,
-      source: "recipe",
-    }));
+    const payload = items.map((item) => {
+      const prev = previousState.get(shoppingKey(item.name, item.unit));
+      return {
+        name: item.name,
+        quantity: item.quantity,
+        unit: item.unit,
+        recipe_names: item.recipes,
+        checked: prev?.checked ?? item.checked,
+        have: prev?.have ?? item.have,
+        source: "recipe",
+      };
+    });
 
     const { error: insertError } = await supabase.from("shopping_list_items").insert(payload);
     if (insertError) throw new Error(insertError.message);
@@ -137,11 +161,34 @@ export async function toggleShoppingItemAction(
   if (error) throw new Error(error.message);
 }
 
-export async function deleteShoppingItemsAction(ids: string[]): Promise<void> {
+// "Have it" / "Need it": moves an item off or back onto the to-buy list.
+// Either way it starts unchecked.
+export async function setShoppingItemHaveAction(id: string, have: boolean): Promise<void> {
+  const supabase = createAdminClient();
+  const { error } = await supabase
+    .from("shopping_list_items")
+    .update({ have, checked: false })
+    .eq("id", id);
+  if (error) throw new Error(error.message);
+}
+
+// Bought items leave the list. Hand-added ones are deleted outright; recipe
+// ones become "have" instead, since a rebuild would otherwise put them back.
+export async function clearCheckedShoppingItemsAction(ids: string[]): Promise<void> {
   if (ids.length === 0) return;
   const supabase = createAdminClient();
-  const { error } = await supabase.from("shopping_list_items").delete().in("id", ids);
-  if (error) throw new Error(error.message);
+  const { error: deleteError } = await supabase
+    .from("shopping_list_items")
+    .delete()
+    .in("id", ids)
+    .eq("source", "manual");
+  if (deleteError) throw new Error(deleteError.message);
+  const { error: updateError } = await supabase
+    .from("shopping_list_items")
+    .update({ have: true, checked: false })
+    .in("id", ids)
+    .eq("source", "recipe");
+  if (updateError) throw new Error(updateError.message);
 }
 
 // The ingredients table still carries the old macro/unit-conversion
@@ -223,6 +270,22 @@ export async function deleteLibraryIngredientAction(id: string): Promise<void> {
 // the recipe's newIngredientRef placeholders to their real ids, then saves
 // the recipe — all in one call so the two can't end up half-done relative
 // to each other (see RecipeImportPayload).
+// An import carries the source page's own photo URL; copy it into our
+// storage so it outlives the original. undefined = leave the photo alone.
+async function resolveImportImage(url: string | null | undefined): Promise<string | undefined> {
+  if (!url) return undefined;
+  if (isStoredRecipeImage(url)) return url;
+  return (await copyRemoteRecipeImage(url)) ?? undefined;
+}
+
+// A photo picked in the recipe editor (already shrunk client-side). Returns
+// its public URL; the editor saves that onto the recipe with the rest.
+export async function uploadRecipeImageAction(formData: FormData): Promise<string> {
+  const file = formData.get("image");
+  if (!(file instanceof File)) throw new Error("No image was sent.");
+  return storeRecipeImage(await file.arrayBuffer(), file.type);
+}
+
 export async function importRecipeAction(
   payload: RecipeImportPayload
 ): Promise<{ recipe: Recipe; newIngredients: LibraryIngredient[] }> {
@@ -251,7 +314,7 @@ export async function importRecipeAction(
   });
 
   const recipe = await saveRecipeAction({
-    id: "",
+    id: payload.recipe.id ?? "",
     name: payload.recipe.name,
     category: payload.recipe.category,
     servings: payload.recipe.servings,
@@ -259,6 +322,7 @@ export async function importRecipeAction(
     ingredients,
     sourceUrl: payload.recipe.sourceUrl ?? null,
     prepSteps: payload.recipe.prepSteps ?? "",
+    imageUrl: await resolveImportImage(payload.recipe.imageUrl),
   });
 
   return { recipe, newIngredients: createdIngredients };
@@ -284,12 +348,16 @@ export async function removeWeekItemAction(id: string): Promise<void> {
 }
 
 // Clears the week's buckets and the recipe-derived shopping items. Items
-// added by hand ("manual") are left alone — same rule as a list rebuild.
+// added by hand ("manual") are left alone — same rule as a list rebuild —
+// unless they were marked "have", which only ever meant this week.
 export async function startNewWeekAction(): Promise<ShoppingItem[]> {
   const supabase = createAdminClient();
   const { error: weekError } = await supabase.from("week_items").delete().not("id", "is", null);
   if (weekError) throw new Error(weekError.message);
-  const { error: listError } = await supabase.from("shopping_list_items").delete().eq("source", "recipe");
+  const { error: listError } = await supabase
+    .from("shopping_list_items")
+    .delete()
+    .or("source.eq.recipe,have.eq.true");
   if (listError) throw new Error(listError.message);
   const { data, error } = await supabase.from("shopping_list_items").select("*").order("name");
   if (error) throw new Error(error.message);

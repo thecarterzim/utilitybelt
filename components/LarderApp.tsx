@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { FormEvent, PointerEvent as ReactPointerEvent } from "react";
+import type { ChangeEvent, Dispatch, FormEvent, PointerEvent as ReactPointerEvent, ReactNode, SetStateAction } from "react";
 import {
   Home as HomeIcon,
   BookOpen,
@@ -12,6 +12,7 @@ import {
   Trash2,
   Pencil,
   ChevronLeft,
+  ChevronDown,
   Search,
   Printer,
   Check,
@@ -24,26 +25,30 @@ import {
   RefreshCw,
   Sparkles,
   Link as LinkIcon,
+  ImagePlus,
 } from "lucide-react";
 import {
   addManualShoppingItemAction,
   addWeekItemAction,
+  clearCheckedShoppingItemsAction,
   deleteLibraryIngredientAction,
   deleteRecipeAction,
-  deleteShoppingItemsAction,
   importRecipeAction,
   removeWeekItemAction,
   saveLibraryIngredientAction,
   startNewWeekAction,
   saveRecipeAction,
+  setShoppingItemHaveAction,
   syncShoppingListAction,
   toggleShoppingItemAction,
   updateLibraryIngredientAction,
+  uploadRecipeImageAction,
 } from "@/app/actions";
 import { ConfirmModal } from "@/components/ConfirmModal";
 import CookingMode from "@/components/CookingMode";
 import { EmptyState } from "@/components/EmptyState";
 import { HomeView } from "@/components/HomeView";
+import { RecipePhoto } from "@/components/RecipePhoto";
 import { RecipesView } from "@/components/RecipesView";
 import { WeekView } from "@/components/WeekView";
 import {
@@ -52,13 +57,14 @@ import {
   UNITS,
 } from "@/lib/constants";
 import {
+  buildShoppingItems,
   defaultFlexIds,
   emptyIngredient,
   emptyRecipe,
   emptySectionHeader,
-  generateId,
   hasFlexIngredients,
   parseInstructionSteps,
+  recipeToText,
   scaleQuantityDisplay,
 } from "@/lib/helpers";
 import type {
@@ -81,7 +87,8 @@ type View =
   | "week"
   | "shoppingList"
   | "ingredientLibrary"
-  | "importRecipe";
+  | "importRecipe"
+  | "tidyRecipe";
 
 type LibraryIngredientInput = {
   name: string;
@@ -126,6 +133,9 @@ export default function LarderApp({
   const startOnRecipe = Boolean(initialRecipeId && initialRecipes.some((r) => r.id === initialRecipeId));
   const [view, setView] = useState<View>(startOnRecipe ? "recipeDetail" : initialView ?? "home");
   const [editingRecipe, setEditingRecipe] = useState<Recipe | null>(null);
+  // A recipe from the form on its way through the importer's tidy-up (see
+  // TidyRecipeView). Kept so "Back to editing" returns to what was typed.
+  const [tidyDraft, setTidyDraft] = useState<Recipe | null>(null);
   const [selectedRecipeId, setSelectedRecipeId] = useState<string | null>(startOnRecipe ? initialRecipeId! : null);
   const [cookingSession, setCookingSession] = useState<{
     recipe: Recipe;
@@ -202,41 +212,83 @@ export default function LarderApp({
     };
   }, [refreshing]);
 
+  // The shopping list is a snapshot of the week, so saving a recipe that's
+  // in this week has to refresh it — once a list has been built, that is.
+  // Returns whether it did, for the toast.
+  async function refreshListForRecipe(
+    recipeId: string,
+    nextRecipes: Recipe[],
+    library: LibraryIngredient[]
+  ): Promise<boolean> {
+    if (!weekItems.some((w) => w.recipeId === recipeId)) return false;
+    if (!shoppingList.some((i) => i.source === "recipe")) return false;
+    const saved = await syncShoppingListAction(buildShoppingItems(weekItems, nextRecipes, library));
+    setShoppingList(saved);
+    return true;
+  }
+
+  // Resolves once the recipe is saved (or failed), so the form can hold its
+  // Save button until then — a double tap used to save two copies.
   async function saveRecipe(recipe: Recipe) {
+    let saved: Recipe;
     try {
-      const saved = await saveRecipeAction(recipe);
-      const exists = recipes.some((r) => r.id === saved.id);
-      const next = exists
-        ? recipes.map((r) => (r.id === saved.id ? saved : r))
-        : [...recipes, saved];
-      setRecipes(next);
-      setEditingRecipe(null);
-      setView("browse");
-      showToast(exists ? "Recipe updated." : "Recipe saved.");
+      saved = await saveRecipeAction(recipe);
     } catch {
       showToast("Couldn't save recipe — try again.");
+      return;
+    }
+    const exists = recipes.some((r) => r.id === saved.id);
+    const next = exists ? recipes.map((r) => (r.id === saved.id ? saved : r)) : [...recipes, saved];
+    setRecipes(next);
+    setEditingRecipe(null);
+    setTidyDraft(null);
+    setSelectedRecipeId(saved.id);
+    setView("recipeDetail");
+    try {
+      const listUpdated = await refreshListForRecipe(saved.id, next, ingredientLibrary);
+      showToast(listUpdated ? "Recipe saved — shopping list updated too." : exists ? "Recipe updated." : "Recipe saved.");
+    } catch {
+      showToast("Recipe saved, but the shopping list didn't update. Rebuild it from the list.");
     }
   }
 
-  async function importRecipe(payload: RecipeImportPayload): Promise<{ recipeId: string } | null> {
+  // A brand-new recipe from the form goes through the same tidy-up as a
+  // pasted one; an existing recipe only when asked (its "Tidy up" button).
+  function tidyRecipe(recipe: Recipe) {
+    setTidyDraft(recipe);
+    setView("tidyRecipe");
+  }
+
+  async function importRecipe(
+    payload: RecipeImportPayload,
+    savedMessage = "Recipe imported"
+  ): Promise<{ recipeId: string } | null> {
+    let result: Awaited<ReturnType<typeof importRecipeAction>>;
     try {
-      const { recipe, newIngredients } = await importRecipeAction(payload);
-      setRecipes((prev) => [...prev, recipe]);
-      if (newIngredients.length > 0) {
-        setIngredientLibrary((prev) =>
-          [...prev, ...newIngredients].sort((a, b) => a.name.localeCompare(b.name))
-        );
-      }
-      showToast(
-        newIngredients.length > 0
-          ? `Recipe imported — added ${newIngredients.length} new ingredient${newIngredients.length === 1 ? "" : "s"}.`
-          : "Recipe imported."
-      );
-      return { recipeId: recipe.id };
+      result = await importRecipeAction(payload);
     } catch {
-      showToast("Couldn't import that recipe — try again.");
+      showToast("Couldn't save that recipe — try again.");
       return null;
     }
+    const { recipe, newIngredients } = result;
+    const next = recipes.some((r) => r.id === recipe.id)
+      ? recipes.map((r) => (r.id === recipe.id ? recipe : r))
+      : [...recipes, recipe];
+    const nextLibrary = [...ingredientLibrary, ...newIngredients].sort((a, b) => a.name.localeCompare(b.name));
+    setRecipes(next);
+    setIngredientLibrary(nextLibrary);
+    setTidyDraft(null);
+    let message =
+      newIngredients.length > 0
+        ? `${savedMessage} — added ${newIngredients.length} new ingredient${newIngredients.length === 1 ? "" : "s"}.`
+        : `${savedMessage}.`;
+    try {
+      if (await refreshListForRecipe(recipe.id, next, nextLibrary)) message = `${savedMessage} — shopping list updated too.`;
+    } catch {
+      message = `${savedMessage}, but the shopping list didn't update. Rebuild it from the list.`;
+    }
+    showToast(message);
+    return { recipeId: recipe.id };
   }
 
   async function deleteRecipe(id: string) {
@@ -308,52 +360,10 @@ export default function LarderApp({
     }
   }
 
-  // The shopping list builds from "This week" — every bucket, every recipe
-  // in it, once each. Pantry staples are skipped; flex ingredients use the
-  // recipe's own defaults since a week bucket has no per-occurrence choice.
+  // Checked and "have" marks survive a rebuild (see syncShoppingListAction).
   async function buildShoppingList() {
-    const map: Record<
-      string,
-      { name: string; unit: string; quantity: number; recipes: Set<string> }
-    > = {};
-
-    const seen = new Set<string>();
-    weekItems.forEach((item) => {
-      if (seen.has(item.recipeId)) return;
-      seen.add(item.recipeId);
-      const recipe = recipes.find((r) => r.id === item.recipeId);
-      if (!recipe) return;
-      (recipe.ingredients || []).forEach((ing) => {
-        if (ing.isSectionHeader) return;
-        if (!ing.name || !ing.name.trim()) return;
-        const linkedLibraryEntry = ing.libraryId
-          ? ingredientLibrary.find((l) => l.id === ing.libraryId)
-          : null;
-        if (linkedLibraryEntry?.pantryStaple) return;
-        if (ing.isFlex && !ing.flexDefault) return;
-        const key = ing.name.trim().toLowerCase() + "|" + (ing.unit || "");
-        const qty = parseFloat(ing.quantity) || 0;
-        if (!map[key]) {
-          map[key] = { name: ing.name.trim(), unit: ing.unit || "", quantity: 0, recipes: new Set() };
-        }
-        map[key].quantity += qty;
-        map[key].recipes.add(recipe.name);
-      });
-    });
-
-    const list: ShoppingItem[] = Object.values(map)
-      .map((item) => ({
-        id: generateId(),
-        name: item.name,
-        unit: item.unit,
-        quantity: item.quantity,
-        recipes: Array.from(item.recipes),
-        checked: false,
-      }))
-      .sort((a, b) => a.name.localeCompare(b.name));
-
     try {
-      const saved = await syncShoppingListAction(list);
+      const saved = await syncShoppingListAction(buildShoppingItems(weekItems, recipes, ingredientLibrary));
       setShoppingList(saved);
       setView("shoppingList");
       showToast(saved.length ? "Shopping list ready." : "Nothing in this week yet — add some recipes first.");
@@ -375,14 +385,29 @@ export default function LarderApp({
     }
   }
 
+  async function setShoppingItemHave(id: string, have: boolean) {
+    const prev = shoppingList;
+    setShoppingList(shoppingList.map((i) => (i.id === id ? { ...i, have, checked: false } : i)));
+    try {
+      await setShoppingItemHaveAction(id, have);
+    } catch {
+      setShoppingList(prev);
+      showToast("Couldn't update that item — try again.");
+    }
+  }
+
+  // Mirrors clearCheckedShoppingItemsAction: hand-added items go, recipe
+  // items move to "Already have" so a rebuild doesn't re-add them.
   async function clearCheckedItems() {
     const checkedIds = shoppingList.filter((i) => i.checked).map((i) => i.id);
     if (checkedIds.length === 0) return;
     const prev = shoppingList;
-    const next = shoppingList.filter((i) => !i.checked);
+    const next = shoppingList
+      .filter((i) => !(i.checked && i.source === "manual"))
+      .map((i) => (i.checked ? { ...i, checked: false, have: true } : i));
     setShoppingList(next);
     try {
-      await deleteShoppingItemsAction(checkedIds);
+      await clearCheckedShoppingItemsAction(checkedIds);
       showToast("Removed purchased items.");
     } catch {
       setShoppingList(prev);
@@ -447,6 +472,8 @@ export default function LarderApp({
     }
   }
 
+  const toBuyCount = shoppingList.filter((i) => !i.have).length;
+
   const filteredRecipes = recipes.filter((r) => {
     const matchesQuery = r.name.toLowerCase().includes(browseQuery.toLowerCase());
     const matchesCategory = browseCategory === "All" || r.category === browseCategory;
@@ -490,7 +517,7 @@ export default function LarderApp({
               setView("recipeDetail");
             }}
             onQuickAdd={addManualShoppingItem}
-            shoppingListCount={shoppingList.length}
+            shoppingListCount={toBuyCount}
           />
         )}
 
@@ -499,11 +526,29 @@ export default function LarderApp({
             initial={editingRecipe || emptyRecipe()}
             onCancel={() => {
               setEditingRecipe(null);
-              setView(editingRecipe ? "recipeDetail" : "browse");
+              setView(editingRecipe?.id ? "recipeDetail" : "browse");
             }}
-            onSave={saveRecipe}
+            onSave={(r) => (r.id ? saveRecipe(r) : tidyRecipe(r))}
+            onTidy={tidyRecipe}
             ingredientLibrary={ingredientLibrary}
             onSaveLibraryIngredient={saveLibraryIngredient}
+          />
+        )}
+
+        {view === "tidyRecipe" && tidyDraft && (
+          <TidyRecipeView
+            draft={tidyDraft}
+            onImport={(payload) => importRecipe(payload, "Recipe saved")}
+            onSaveAsWritten={saveRecipe}
+            onDone={(recipeId) => {
+              setEditingRecipe(null);
+              setSelectedRecipeId(recipeId);
+              setView("recipeDetail");
+            }}
+            onBackToEditing={() => {
+              setEditingRecipe(tidyDraft);
+              setView("addRecipe");
+            }}
           />
         )}
 
@@ -587,7 +632,7 @@ export default function LarderApp({
           <WeekView
             recipes={recipes}
             weekItems={weekItems}
-            shoppingListCount={shoppingList.length}
+            shoppingListCount={toBuyCount}
             onAdd={addWeekItem}
             onRemove={removeWeekItem}
             onOpenRecipe={(id) => {
@@ -607,6 +652,7 @@ export default function LarderApp({
           <ShoppingListView
             list={shoppingList}
             onToggle={toggleShoppingItem}
+            onSetHave={setShoppingItemHave}
             onRebuild={buildShoppingList}
             onClearChecked={clearCheckedItems}
             onAdd={addManualShoppingItem}
@@ -616,7 +662,7 @@ export default function LarderApp({
 
       {confirmNewWeek && (
         <ConfirmModal
-          message="Start a new week? This clears every bucket and the recipe items on the shopping list. Items you added by hand stay."
+          message="Start a new week? This clears every bucket and the recipe items on the shopping list. Things you added by hand and still need stay."
           confirmLabel="Start new week"
           onCancel={() => setConfirmNewWeek(false)}
           onConfirm={startNewWeek}
@@ -678,7 +724,8 @@ function NavItems({
             (view === "recipeDetail" ||
               view === "addRecipe" ||
               view === "ingredientLibrary" ||
-              view === "importRecipe"));
+              view === "importRecipe" ||
+              view === "tidyRecipe"));
         return (
           <button
             key={key}
@@ -779,6 +826,29 @@ type SmartImage = { mediaType: "image/jpeg" | "image/png" | "image/webp" | "imag
 // well at 1600px, so shrink client-side before shipping base64 over the
 // wire. Falls back to the original bytes when the browser can't decode
 // the file (rare — a format canvas doesn't support).
+// A recipe photo picked in the editor: shrink it to 1600px JPEG before
+// upload (phone photos are several MB). Falls back to the original file
+// when the browser can't decode it.
+async function shrinkPhotoForUpload(file: File): Promise<File> {
+  const MAX_EDGE = 1600;
+  try {
+    const bitmap = await createImageBitmap(file);
+    const scale = Math.min(1, MAX_EDGE / Math.max(bitmap.width, bitmap.height));
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.round(bitmap.width * scale);
+    canvas.height = Math.round(bitmap.height * scale);
+    const ctx = canvas.getContext("2d");
+    if (!ctx) throw new Error("no canvas");
+    ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    bitmap.close();
+    const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.85));
+    if (!blob) throw new Error("no blob");
+    return new File([blob], "photo.jpg", { type: "image/jpeg" });
+  } catch {
+    return file;
+  }
+}
+
 async function fileToSmartImage(file: File): Promise<SmartImage> {
   const MAX_EDGE = 1600;
   try {
@@ -845,71 +915,22 @@ function ImportRecipeView({
     setParseError(null);
     setNeedsScreenshot(false);
     setParsing(true);
-    try {
-      const res = await fetch("/api/import/parse", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          url: smartUrl.trim() || undefined,
-          text: smartText.trim() || undefined,
-          images: smartImages.map(({ mediaType, data }) => ({ mediaType, data })),
-        }),
-      });
-      const json = (await res.json()) as {
-        payload?: RecipeImportPayload;
-        notes?: string;
-        error?: string;
-        needsScreenshot?: boolean;
-      };
-      if (!res.ok || !json.payload) {
-        setParseError(json.error ?? "Something went wrong reading that recipe.");
-        setNeedsScreenshot(Boolean(json.needsScreenshot));
-        return;
-      }
-      const validated = validateImportPayload(json.payload);
-      if (!validated.ok) {
-        setParseError(validated.error);
-        return;
-      }
-      setParseNotes(json.notes?.trim() || null);
-      setPayload(validated.payload);
-    } catch {
-      setParseError("Couldn't reach the server. Is the app still running?");
-    } finally {
-      setParsing(false);
+    const result = await requestParse({
+      url: smartUrl.trim() || undefined,
+      text: smartText.trim() || undefined,
+      images: smartImages.map(({ mediaType, data }) => ({ mediaType, data })),
+    });
+    setParsing(false);
+    if (!result.ok) {
+      setParseError(result.error);
+      setNeedsScreenshot(result.needsScreenshot);
+      return;
     }
+    setParseNotes(result.notes);
+    setPayload(result.payload);
   }
 
   const canRunSmart = Boolean(smartUrl.trim() || smartText.trim() || smartImages.length > 0);
-
-  function updateRecipeIngredient(idx: number, patch: Partial<ImportIngredient>) {
-    setPayload((prev) => {
-      if (!prev) return prev;
-      const ingredients = prev.recipe.ingredients.map((ing, i) => (i === idx ? { ...ing, ...patch } : ing));
-      return { ...prev, recipe: { ...prev.recipe, ingredients } };
-    });
-  }
-
-  function toggleIngredientFlex(idx: number, ing: ImportIngredient) {
-    const nextIsFlex = !ing.isFlex;
-    updateRecipeIngredient(idx, { isFlex: nextIsFlex, flexDefault: nextIsFlex ? (ing.flexDefault ?? false) : false });
-  }
-
-  function toggleIngredientFlexDefault(idx: number, ing: ImportIngredient) {
-    updateRecipeIngredient(idx, { flexDefault: !ing.flexDefault });
-  }
-
-  function toggleNewIngredientPantryStaple(ref: string) {
-    setPayload((prev) => {
-      if (!prev) return prev;
-      return {
-        ...prev,
-        newIngredients: prev.newIngredients.map((n) =>
-          n.ref === ref ? { ...n, pantryStaple: !n.pantryStaple } : n
-        ),
-      };
-    });
-  }
 
   async function confirmImport() {
     if (!payload) return;
@@ -918,8 +939,6 @@ function ImportRecipeView({
     setImporting(false);
     if (result) onDone(result.recipeId);
   }
-
-  const steps = payload ? parseInstructionSteps(payload.recipe.instructions) : [];
 
   return (
     <div>
@@ -1039,186 +1058,7 @@ function ImportRecipeView({
           )}
         </div>
       ) : (
-        <div className="space-y-5">
-          <div className="bg-amber-50 border border-stone-200 rounded-2xl p-5">
-            <span
-              className={`inline-block text-[11px] font-medium px-2 py-0.5 rounded-full mb-2 ${
-                CATEGORY_STYLE[payload.recipe.category] ?? "bg-stone-200 text-stone-700"
-              }`}
-            >
-              {payload.recipe.category}
-            </span>
-            <h2 className="font-display text-xl text-stone-900">{payload.recipe.name}</h2>
-            <p className="text-stone-500 text-sm mt-1">
-              {payload.recipe.servings} servings
-              {payload.recipe.sourceUrl && (
-                <>
-                  {" · "}
-                  <a
-                    href={payload.recipe.sourceUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="text-emerald-800 underline underline-offset-2"
-                  >
-                    {sourceLabel(payload.recipe.sourceUrl)}
-                  </a>
-                </>
-              )}
-            </p>
-            {parseNotes && (
-              <p className="mt-3 text-sm text-amber-900 bg-amber-100 border border-amber-200 rounded-lg px-3 py-2">
-                <span className="font-medium">Worth a check:</span> {parseNotes}
-              </p>
-            )}
-          </div>
-
-          {payload.newIngredients.length > 0 && (
-            <div className="bg-amber-100 border border-amber-200 rounded-2xl p-4">
-              <h3 className="flex items-center gap-1.5 text-sm font-medium text-amber-900 mb-2">
-                <Sparkles size={14} /> {payload.newIngredients.length} new ingredient
-                {payload.newIngredients.length === 1 ? "" : "s"} will be added to your library
-              </h3>
-              <ul className="space-y-1.5">
-                {payload.newIngredients.map((n) => (
-                  <li
-                    key={n.ref}
-                    className="text-sm text-stone-700 flex items-center justify-between gap-2 bg-white/60 rounded-lg px-3 py-2"
-                  >
-                    <span className="font-medium">{n.name}</span>
-                    <label className="flex items-center gap-1.5 text-xs text-stone-600 flex-shrink-0">
-                      <input
-                        type="checkbox"
-                        checked={n.pantryStaple ?? false}
-                        onChange={() => toggleNewIngredientPantryStaple(n.ref)}
-                        className="rounded border-stone-300"
-                      />
-                      Pantry staple
-                    </label>
-                  </li>
-                ))}
-              </ul>
-            </div>
-          )}
-
-          <div className="bg-amber-50 border border-stone-200 rounded-2xl p-5">
-            <h3 className="font-display text-lg text-stone-900 mb-3">Ingredients</h3>
-            <p className="flex items-center gap-1 text-[11px] text-stone-400 mb-2">
-              <Shuffle size={10} /> = flexible ·{" "}
-              <Star size={10} className="text-amber-500 fill-amber-500" /> = its default option
-            </p>
-            <table className="w-full text-sm">
-              <tbody>
-                {payload.recipe.ingredients.map((ing, idx) =>
-                  ing.isSectionHeader ? (
-                    <tr key={idx}>
-                      <td colSpan={4} className={idx === 0 ? "pt-0 pb-2" : "pt-6 pb-2"}>
-                        {ing.name ? (
-                          <div className="flex items-center gap-2">
-                            <span className="text-[11px] font-medium text-stone-500 uppercase tracking-wide whitespace-nowrap">
-                              {ing.name}
-                            </span>
-                            <div className="flex-1 border-t-2 border-stone-300" />
-                          </div>
-                        ) : (
-                          <div className="border-t-2 border-stone-300" />
-                        )}
-                      </td>
-                    </tr>
-                  ) : (
-                    <tr key={idx} className="border-b border-stone-200 last:border-0">
-                      <td className="py-2 text-stone-800">
-                        {ing.name}
-                        {ing.newIngredientRef && (
-                          <span className="ml-1.5 text-[10px] font-medium uppercase tracking-wide bg-amber-200 text-amber-900 px-1.5 py-0.5 rounded-full">
-                            New
-                          </span>
-                        )}
-                      </td>
-                      <td className="py-2 text-stone-500 text-right whitespace-nowrap">
-                        {ing.quantity} {ing.unit}
-                      </td>
-                      <td className="py-2 pl-2 text-right whitespace-nowrap">
-                        <div className="inline-flex items-center gap-1">
-                          <button
-                            type="button"
-                            onClick={() => toggleIngredientFlex(idx, ing)}
-                            title={ing.isFlex ? "Flexible ingredient — click to make fixed" : "Make this a flexible ingredient"}
-                            className={`w-6 h-6 rounded-full flex items-center justify-center ${
-                              ing.isFlex ? "bg-emerald-100 text-emerald-700" : "text-stone-300 hover:text-stone-500"
-                            }`}
-                          >
-                            <Shuffle size={12} />
-                          </button>
-                          {ing.isFlex && (
-                            <button
-                              type="button"
-                              onClick={() => toggleIngredientFlexDefault(idx, ing)}
-                              title={
-                                ing.flexDefault
-                                  ? "Included by default when scheduled"
-                                  : "Include by default when scheduled"
-                              }
-                              className="w-6 h-6 rounded-full flex items-center justify-center"
-                            >
-                              <Star size={12} className={ing.flexDefault ? "text-amber-500 fill-amber-500" : "text-stone-300"} />
-                            </button>
-                          )}
-                        </div>
-                      </td>
-                    </tr>
-                  )
-                )}
-              </tbody>
-            </table>
-          </div>
-
-          <div className="bg-amber-50 border border-stone-200 rounded-2xl p-5">
-            <h3 className="font-display text-lg text-stone-900 mb-3">Instructions</h3>
-            {steps.length === 0 ? (
-              <p className="text-stone-500 text-sm">No instructions.</p>
-            ) : (
-              <ol className="space-y-3">
-                {steps.map((step, idx) => (
-                  <li key={idx} className="flex gap-3 text-sm">
-                    <span className="font-display text-stone-400 flex-shrink-0 w-5">{idx + 1}</span>
-                    <div>
-                      {step.categories.length > 0 && (
-                        <div className="flex flex-wrap gap-1 mb-1">
-                          {step.categories.map((c) => (
-                            <span
-                              key={c}
-                              className="text-[10px] font-medium uppercase tracking-wide bg-stone-200 text-stone-600 px-1.5 py-0.5 rounded"
-                            >
-                              {c}
-                            </span>
-                          ))}
-                        </div>
-                      )}
-                      <p className="text-stone-700 leading-relaxed">{step.text}</p>
-                    </div>
-                  </li>
-                ))}
-              </ol>
-            )}
-          </div>
-
-          {payload.recipe.prepSteps?.trim() && (
-            <div className="bg-amber-50 border border-stone-200 rounded-2xl p-5">
-              <h3 className="font-display text-lg text-stone-900 mb-1">Prep ahead</h3>
-              <p className="text-[11px] text-stone-400 mb-3">
-                Suggested steps a helper can do a day or two early. Edit these on the recipe after importing.
-              </p>
-              <ol className="space-y-1.5">
-                {parseInstructionSteps(payload.recipe.prepSteps).map((step, idx) => (
-                  <li key={idx} className="flex gap-2 text-sm">
-                    <span className="font-display text-stone-400 flex-shrink-0 w-4">{idx + 1}</span>
-                    <span className="text-stone-700">{step.text}</span>
-                  </li>
-                ))}
-              </ol>
-            </div>
-          )}
-
+        <ImportReview payload={payload} setPayload={setPayload} notes={parseNotes}>
           <div className="flex justify-end gap-2">
             <button
               onClick={() => {
@@ -1237,7 +1077,408 @@ function ImportRecipeView({
               {importing ? "Importing…" : "Confirm & import"}
             </button>
           </div>
+        </ImportReview>
+      )}
+    </div>
+  );
+}
+
+type ParseResponse =
+  | { ok: true; payload: RecipeImportPayload; notes: string | null }
+  | { ok: false; error: string; needsScreenshot: boolean };
+
+// Sends a link, text, photos, or a recipe typed into the form to
+// /api/import/parse and validates the payload that comes back.
+async function requestParse(body: Record<string, unknown>): Promise<ParseResponse> {
+  try {
+    const res = await fetch("/api/import/parse", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    const json = (await res.json()) as {
+      payload?: RecipeImportPayload;
+      notes?: string;
+      error?: string;
+      needsScreenshot?: boolean;
+    };
+    if (!res.ok || !json.payload) {
+      return {
+        ok: false,
+        error: json.error ?? "Something went wrong reading that recipe.",
+        needsScreenshot: Boolean(json.needsScreenshot),
+      };
+    }
+    const validated = validateImportPayload(json.payload);
+    if (!validated.ok) return { ok: false, error: validated.error, needsScreenshot: false };
+    return { ok: true, payload: validated.payload, notes: json.notes?.trim() || null };
+  } catch {
+    return { ok: false, error: "Couldn't reach the server. Is the app still running?", needsScreenshot: false };
+  }
+}
+
+// The parsed recipe, shown for a check before it's saved: new library
+// ingredients (with their pantry flag), flex toggles, steps and prep-ahead.
+// Shared by link/text/photo imports and the form's tidy-up; `children` is
+// the caller's own buttons.
+function ImportReview({
+  payload,
+  setPayload,
+  notes,
+  children,
+}: {
+  payload: RecipeImportPayload;
+  setPayload: Dispatch<SetStateAction<RecipeImportPayload | null>>;
+  notes: string | null;
+  children: ReactNode;
+}) {
+  function updateRecipeIngredient(idx: number, patch: Partial<ImportIngredient>) {
+    setPayload((prev) => {
+      if (!prev) return prev;
+      const ingredients = prev.recipe.ingredients.map((ing, i) => (i === idx ? { ...ing, ...patch } : ing));
+      return { ...prev, recipe: { ...prev.recipe, ingredients } };
+    });
+  }
+
+  function toggleIngredientFlex(idx: number, ing: ImportIngredient) {
+    const nextIsFlex = !ing.isFlex;
+    updateRecipeIngredient(idx, { isFlex: nextIsFlex, flexDefault: nextIsFlex ? (ing.flexDefault ?? false) : false });
+  }
+
+  function toggleIngredientFlexDefault(idx: number, ing: ImportIngredient) {
+    updateRecipeIngredient(idx, { flexDefault: !ing.flexDefault });
+  }
+
+  function toggleNewIngredientPantryStaple(ref: string) {
+    setPayload((prev) => {
+      if (!prev) return prev;
+      return {
+        ...prev,
+        newIngredients: prev.newIngredients.map((n) =>
+          n.ref === ref ? { ...n, pantryStaple: !n.pantryStaple } : n
+        ),
+      };
+    });
+  }
+
+  const steps = parseInstructionSteps(payload.recipe.instructions);
+
+  return (
+    <div className="space-y-5">
+      <div className="bg-amber-50 border border-stone-200 rounded-2xl p-5">
+        {payload.recipe.imageUrl && (
+          <div className="relative mb-4">
+            <RecipePhoto
+              src={payload.recipe.imageUrl}
+              alt={payload.recipe.name}
+              eager
+              className="w-full aspect-[16/9] max-h-64 object-cover rounded-xl border border-stone-200"
+            />
+            <button
+              onClick={() =>
+                setPayload((prev) => (prev ? { ...prev, recipe: { ...prev.recipe, imageUrl: null } } : prev))
+              }
+              className="absolute top-2 right-2 flex items-center gap-1 bg-white/90 text-stone-700 text-xs font-medium px-2.5 py-1 rounded-full border border-stone-200 hover:bg-white"
+            >
+              <X size={12} /> Skip photo
+            </button>
+          </div>
+        )}
+        <span
+          className={`inline-block text-[11px] font-medium px-2 py-0.5 rounded-full mb-2 ${
+            CATEGORY_STYLE[payload.recipe.category] ?? "bg-stone-200 text-stone-700"
+          }`}
+        >
+          {payload.recipe.category}
+        </span>
+        <h2 className="font-display text-xl text-stone-900">{payload.recipe.name}</h2>
+        <p className="text-stone-500 text-sm mt-1">
+          {payload.recipe.servings} servings
+          {payload.recipe.sourceUrl && (
+            <>
+              {" · "}
+              <a
+                href={payload.recipe.sourceUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="text-emerald-800 underline underline-offset-2"
+              >
+                {sourceLabel(payload.recipe.sourceUrl)}
+              </a>
+            </>
+          )}
+        </p>
+        {notes && (
+          <p className="mt-3 text-sm text-amber-900 bg-amber-100 border border-amber-200 rounded-lg px-3 py-2">
+            <span className="font-medium">Worth a check:</span> {notes}
+          </p>
+        )}
+      </div>
+
+      {payload.newIngredients.length > 0 && (
+        <div className="bg-amber-100 border border-amber-200 rounded-2xl p-4">
+          <h3 className="flex items-center gap-1.5 text-sm font-medium text-amber-900 mb-2">
+            <Sparkles size={14} /> {payload.newIngredients.length} new ingredient
+            {payload.newIngredients.length === 1 ? "" : "s"} will be added to your library
+          </h3>
+          <ul className="space-y-1.5">
+            {payload.newIngredients.map((n) => (
+              <li
+                key={n.ref}
+                className="text-sm text-stone-700 flex items-center justify-between gap-2 bg-white/60 rounded-lg px-3 py-2"
+              >
+                <span className="font-medium">{n.name}</span>
+                <label className="flex items-center gap-1.5 text-xs text-stone-600 flex-shrink-0">
+                  <input
+                    type="checkbox"
+                    checked={n.pantryStaple ?? false}
+                    onChange={() => toggleNewIngredientPantryStaple(n.ref)}
+                    className="rounded border-stone-300"
+                  />
+                  Pantry staple
+                </label>
+              </li>
+            ))}
+          </ul>
         </div>
+      )}
+
+      <div className="bg-amber-50 border border-stone-200 rounded-2xl p-5">
+        <h3 className="font-display text-lg text-stone-900 mb-3">Ingredients</h3>
+        <p className="flex items-center gap-1 text-[11px] text-stone-400 mb-2">
+          <Shuffle size={10} /> = flexible ·{" "}
+          <Star size={10} className="text-amber-500 fill-amber-500" /> = its default option
+        </p>
+        <table className="w-full text-sm">
+          <tbody>
+            {payload.recipe.ingredients.map((ing, idx) =>
+              ing.isSectionHeader ? (
+                <tr key={idx}>
+                  <td colSpan={4} className={idx === 0 ? "pt-0 pb-2" : "pt-6 pb-2"}>
+                    {ing.name ? (
+                      <div className="flex items-center gap-2">
+                        <span className="text-[11px] font-medium text-stone-500 uppercase tracking-wide whitespace-nowrap">
+                          {ing.name}
+                        </span>
+                        <div className="flex-1 border-t-2 border-stone-300" />
+                      </div>
+                    ) : (
+                      <div className="border-t-2 border-stone-300" />
+                    )}
+                  </td>
+                </tr>
+              ) : (
+                <tr key={idx} className="border-b border-stone-200 last:border-0">
+                  <td className="py-2 text-stone-800">
+                    {ing.name}
+                    {ing.newIngredientRef && (
+                      <span className="ml-1.5 text-[10px] font-medium uppercase tracking-wide bg-amber-200 text-amber-900 px-1.5 py-0.5 rounded-full">
+                        New
+                      </span>
+                    )}
+                  </td>
+                  <td className="py-2 text-stone-500 text-right whitespace-nowrap">
+                    {ing.quantity} {ing.unit}
+                  </td>
+                  <td className="py-2 pl-2 text-right whitespace-nowrap">
+                    <div className="inline-flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => toggleIngredientFlex(idx, ing)}
+                        title={ing.isFlex ? "Flexible ingredient — click to make fixed" : "Make this a flexible ingredient"}
+                        className={`w-6 h-6 rounded-full flex items-center justify-center ${
+                          ing.isFlex ? "bg-emerald-100 text-emerald-700" : "text-stone-300 hover:text-stone-500"
+                        }`}
+                      >
+                        <Shuffle size={12} />
+                      </button>
+                      {ing.isFlex && (
+                        <button
+                          type="button"
+                          onClick={() => toggleIngredientFlexDefault(idx, ing)}
+                          title={
+                            ing.flexDefault
+                              ? "Included by default when scheduled"
+                              : "Include by default when scheduled"
+                          }
+                          className="w-6 h-6 rounded-full flex items-center justify-center"
+                        >
+                          <Star size={12} className={ing.flexDefault ? "text-amber-500 fill-amber-500" : "text-stone-300"} />
+                        </button>
+                      )}
+                    </div>
+                  </td>
+                </tr>
+              )
+            )}
+          </tbody>
+        </table>
+      </div>
+
+      <div className="bg-amber-50 border border-stone-200 rounded-2xl p-5">
+        <h3 className="font-display text-lg text-stone-900 mb-3">Instructions</h3>
+        {steps.length === 0 ? (
+          <p className="text-stone-500 text-sm">No instructions.</p>
+        ) : (
+          <ol className="space-y-3">
+            {steps.map((step, idx) => (
+              <li key={idx} className="flex gap-3 text-sm">
+                <span className="font-display text-stone-400 flex-shrink-0 w-5">{idx + 1}</span>
+                <div>
+                  {step.categories.length > 0 && (
+                    <div className="flex flex-wrap gap-1 mb-1">
+                      {step.categories.map((c) => (
+                        <span
+                          key={c}
+                          className="text-[10px] font-medium uppercase tracking-wide bg-stone-200 text-stone-600 px-1.5 py-0.5 rounded"
+                        >
+                          {c}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                  <p className="text-stone-700 leading-relaxed">{step.text}</p>
+                </div>
+              </li>
+            ))}
+          </ol>
+        )}
+      </div>
+
+      {payload.recipe.prepSteps?.trim() && (
+        <div className="bg-amber-50 border border-stone-200 rounded-2xl p-5">
+          <h3 className="font-display text-lg text-stone-900 mb-1">Prep ahead</h3>
+          <p className="text-[11px] text-stone-400 mb-3">
+            Suggested steps a helper can do a day or two early. Edit these on the recipe after importing.
+          </p>
+          <ol className="space-y-1.5">
+            {parseInstructionSteps(payload.recipe.prepSteps).map((step, idx) => (
+              <li key={idx} className="flex gap-2 text-sm">
+                <span className="font-display text-stone-400 flex-shrink-0 w-4">{idx + 1}</span>
+                <span className="text-stone-700">{step.text}</span>
+              </li>
+            ))}
+          </ol>
+        </div>
+      )}
+      {children}
+    </div>
+  );
+}
+
+// A recipe typed into the form, run through the importer's tidy-up so it
+// ends up in the same shape as a pasted or linked one, then reviewed before
+// saving. "Keep my version" is the way out if the tidy-up misses.
+function TidyRecipeView({
+  draft,
+  onImport,
+  onSaveAsWritten,
+  onDone,
+  onBackToEditing,
+}: {
+  draft: Recipe;
+  onImport: (payload: RecipeImportPayload) => Promise<{ recipeId: string } | null>;
+  onSaveAsWritten: (recipe: Recipe) => Promise<void>;
+  onDone: (recipeId: string) => void;
+  onBackToEditing: () => void;
+}) {
+  const [payload, setPayload] = useState<RecipeImportPayload | null>(null);
+  const [notes, setNotes] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  // A ref, not state, so React's dev-mode double effect doesn't send (and
+  // pay for) the same recipe twice.
+  const started = useRef(false);
+
+  useEffect(() => {
+    if (started.current) return;
+    started.current = true;
+    requestParse({ handwritten: true, text: recipeToText(draft), sourceUrl: draft.sourceUrl || undefined }).then(
+      (result) => {
+        if (!result.ok) {
+          setError(result.error);
+          return;
+        }
+        // Tidying a saved recipe updates it in place instead of adding a copy.
+        setPayload({
+          ...result.payload,
+          recipe: { ...result.payload.recipe, id: draft.id || undefined, imageUrl: draft.imageUrl ?? undefined },
+        });
+        setNotes(result.notes);
+      }
+    );
+  }, [draft]);
+
+  async function confirm() {
+    if (!payload) return;
+    setSaving(true);
+    const result = await onImport(payload);
+    setSaving(false);
+    if (result) onDone(result.recipeId);
+  }
+
+  async function keepMine() {
+    setSaving(true);
+    await onSaveAsWritten(draft);
+    setSaving(false);
+  }
+
+  return (
+    <div>
+      <button onClick={onBackToEditing} className="flex items-center gap-1 text-stone-500 text-sm mb-4 hover:text-stone-800">
+        <ChevronLeft size={16} /> Back to editing
+      </button>
+      <h1 className="font-display text-2xl text-stone-900 mb-5">Tidy up</h1>
+
+      {!payload ? (
+        <div className="bg-amber-50 border border-stone-200 rounded-2xl p-6 sm:p-8">
+          {error ? (
+            <>
+              <p className="text-orange-700 text-sm">{error}</p>
+              <div className="flex items-center gap-2 flex-wrap mt-4">
+                <button
+                  onClick={keepMine}
+                  disabled={saving}
+                  className="px-5 py-2.5 rounded-full text-sm font-medium bg-emerald-800 text-amber-50 disabled:opacity-40"
+                >
+                  {saving ? "Saving…" : "Save it as I wrote it"}
+                </button>
+                <button onClick={onBackToEditing} className="px-4 py-2.5 rounded-full text-sm font-medium text-stone-600 hover:bg-stone-100">
+                  Back to editing
+                </button>
+              </div>
+            </>
+          ) : (
+            <>
+              <p className="flex items-center gap-2 text-stone-800 text-sm font-medium">
+                <Sparkles size={15} className="text-emerald-800 animate-pulse" /> Tidying up {draft.name.trim() || "your recipe"}…
+              </p>
+              <p className="text-stone-500 text-sm mt-2">
+                Same recipe, in the same format as the rest of the book: clean ingredient names and amounts, one step per
+                line, and prep-ahead steps. This usually takes 20–40 seconds.
+              </p>
+            </>
+          )}
+        </div>
+      ) : (
+        <ImportReview payload={payload} setPayload={setPayload} notes={notes}>
+          <div className="flex justify-end gap-2 flex-wrap">
+            <button
+              onClick={keepMine}
+              disabled={saving}
+              className="px-4 py-2 rounded-full text-sm font-medium text-stone-600 hover:bg-stone-100 disabled:opacity-40"
+            >
+              Keep my version
+            </button>
+            <button
+              onClick={confirm}
+              disabled={saving}
+              className="px-5 py-2 rounded-full text-sm font-medium bg-emerald-800 text-amber-50 disabled:opacity-40"
+            >
+              {saving ? "Saving…" : "Save tidied recipe"}
+            </button>
+          </div>
+        </ImportReview>
       )}
     </div>
   );
@@ -1274,6 +1515,12 @@ function RecipeDetail({
       </button>
 
       <div className="bg-amber-50 border border-stone-200 rounded-2xl p-6">
+        <RecipePhoto
+          src={recipe.imageUrl}
+          alt={recipe.name}
+          eager
+          className="w-full aspect-[16/9] max-h-80 object-cover rounded-xl border border-stone-200 mb-5"
+        />
         <div className="flex items-start justify-between gap-4 flex-wrap">
           <div>
             <span className={`inline-block text-[11px] font-medium px-2 py-0.5 rounded-full mb-2 ${CATEGORY_STYLE[recipe.category]}`}>
@@ -1467,19 +1714,42 @@ function RecipeForm({
   initial,
   onCancel,
   onSave,
+  onTidy,
   ingredientLibrary,
   onSaveLibraryIngredient,
 }: {
   initial: Recipe;
   onCancel: () => void;
-  onSave: (r: Recipe) => void;
+  // A new recipe (no id) is handed on to the tidy-up rather than saved here.
+  onSave: (r: Recipe) => void | Promise<void>;
+  onTidy: (r: Recipe) => void;
   ingredientLibrary: LibraryIngredient[];
   onSaveLibraryIngredient: (input: LibraryIngredientInput) => Promise<LibraryIngredient | null>;
 }) {
   const [recipe, setRecipe] = useState<Recipe>(initial);
+  const [saving, setSaving] = useState(false);
+  const [uploadingPhoto, setUploadingPhoto] = useState(false);
+  const [photoError, setPhotoError] = useState<string | null>(null);
 
   function updateField<K extends keyof Recipe>(field: K, value: Recipe[K]) {
     setRecipe((r) => ({ ...r, [field]: value }));
+  }
+
+  async function handlePhotoPick(e: ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    setPhotoError(null);
+    setUploadingPhoto(true);
+    try {
+      const form = new FormData();
+      form.append("image", await shrinkPhotoForUpload(file));
+      updateField("imageUrl", await uploadRecipeImageAction(form));
+    } catch {
+      setPhotoError("Couldn't upload that photo — try a JPEG or PNG.");
+    } finally {
+      setUploadingPhoto(false);
+    }
   }
 
   function updateIngredient<K extends keyof Ingredient>(id: string, field: K, value: Ingredient[K]) {
@@ -1533,15 +1803,24 @@ function RecipeForm({
     setDraggingId(null);
   }
 
-  function handleSave() {
-    if (!recipe.name.trim()) return;
+  function cleaned(): Recipe {
     // Section headers are kept regardless of title (blank is a valid,
     // untitled divider) — only blank-named real ingredient rows get dropped.
     // Order is preserved as-is now that flex ingredients can live inside a
     // section alongside fixed ones, rather than always being moved to the end.
     const cleanedIngredients = recipe.ingredients.filter((i) => i.isSectionHeader || i.name.trim());
     const hasRealIngredient = cleanedIngredients.some((i) => !i.isSectionHeader);
-    onSave({ ...recipe, ingredients: hasRealIngredient ? cleanedIngredients : [emptyIngredient()] });
+    return { ...recipe, ingredients: hasRealIngredient ? cleanedIngredients : [emptyIngredient()] };
+  }
+
+  async function handleSave() {
+    if (!recipe.name.trim() || saving || uploadingPhoto) return;
+    setSaving(true);
+    try {
+      await onSave(cleaned());
+    } finally {
+      setSaving(false);
+    }
   }
 
   const realIngredientCount = recipe.ingredients.filter((i) => !i.isSectionHeader).length;
@@ -1553,7 +1832,7 @@ function RecipeForm({
       </button>
 
       <div className="bg-amber-50 border border-stone-200 rounded-2xl p-6">
-        <h1 className="font-display text-2xl text-stone-900 mb-5">{initial.name ? "Edit recipe" : "New recipe"}</h1>
+        <h1 className="font-display text-2xl text-stone-900 mb-5">{initial.id ? "Edit recipe" : "New recipe"}</h1>
 
         <div className="grid sm:grid-cols-2 gap-4 mb-6">
           <div className="sm:col-span-2">
@@ -1599,6 +1878,42 @@ function RecipeForm({
               placeholder="https://… (website or Instagram post, optional)"
               className="mt-1.5 sm:mt-1 w-full px-3.5 py-3 sm:px-3 sm:py-2 rounded-lg border border-stone-200 bg-white text-base sm:text-sm focus:outline-none focus:ring-2 focus:ring-emerald-700"
             />
+          </div>
+          <div className="sm:col-span-2">
+            <span className="text-sm sm:text-xs font-medium text-stone-500 uppercase tracking-wide">Photo</span>
+            <div className="mt-1.5 sm:mt-1 flex items-center gap-3 flex-wrap">
+              {recipe.imageUrl ? (
+                <RecipePhoto
+                  src={recipe.imageUrl}
+                  alt={recipe.name || "Recipe photo"}
+                  eager
+                  className="h-20 w-28 object-cover rounded-lg border border-stone-200"
+                />
+              ) : (
+                <div className="h-20 w-28 rounded-lg border border-dashed border-stone-300 bg-white flex items-center justify-center text-stone-400">
+                  <ImagePlus size={20} />
+                </div>
+              )}
+              <label
+                className={`flex items-center gap-1.5 text-sm font-medium px-3.5 py-2 rounded-full border border-stone-200 bg-white text-stone-700 ${
+                  uploadingPhoto ? "opacity-60" : "cursor-pointer hover:bg-stone-100"
+                }`}
+              >
+                <input type="file" accept="image/*" className="sr-only" onChange={handlePhotoPick} disabled={uploadingPhoto} />
+                <ImagePlus size={15} />
+                {uploadingPhoto ? "Uploading…" : recipe.imageUrl ? "Replace photo" : "Add photo"}
+              </label>
+              {recipe.imageUrl && !uploadingPhoto && (
+                <button
+                  type="button"
+                  onClick={() => updateField("imageUrl", null)}
+                  className="text-sm text-stone-500 hover:text-red-700"
+                >
+                  Remove
+                </button>
+              )}
+            </div>
+            {photoError && <p className="text-xs text-red-700 mt-1.5">{photoError}</p>}
           </div>
         </div>
 
@@ -1702,17 +2017,34 @@ function RecipeForm({
           </p>
         </div>
 
-        <div className="flex justify-end gap-2 mt-6">
-          <button onClick={onCancel} className="px-5 py-3 sm:px-4 sm:py-2 rounded-full text-base sm:text-sm font-medium text-stone-600 hover:bg-stone-100">
-            Cancel
-          </button>
-          <button
-            onClick={handleSave}
-            disabled={!recipe.name.trim()}
-            className="px-6 py-3 sm:px-5 sm:py-2 rounded-full text-base sm:text-sm font-medium bg-emerald-800 text-amber-50 disabled:opacity-40"
-          >
-            Save recipe
-          </button>
+        {!initial.id && (
+          <p className="text-[11px] text-stone-400 mt-6 text-right">
+            Saving tidies it up to match the rest of the book. You&apos;ll see it before it&apos;s saved.
+          </p>
+        )}
+        <div className={`flex items-center gap-2 flex-wrap ${initial.id ? "mt-6" : "mt-2"}`}>
+          {initial.id && (
+            <button
+              onClick={() => recipe.name.trim() && onTidy(cleaned())}
+              disabled={!recipe.name.trim() || saving}
+              title="Clean up names, amounts and steps to match imported recipes"
+              className="flex items-center gap-1.5 px-1 py-3 sm:py-2 text-base sm:text-sm font-medium text-emerald-800 hover:underline disabled:opacity-40"
+            >
+              <Sparkles size={14} /> Tidy up
+            </button>
+          )}
+          <div className="flex gap-2 ml-auto">
+            <button onClick={onCancel} className="px-5 py-3 sm:px-4 sm:py-2 rounded-full text-base sm:text-sm font-medium text-stone-600 hover:bg-stone-100">
+              Cancel
+            </button>
+            <button
+              onClick={handleSave}
+              disabled={!recipe.name.trim() || saving}
+              className="px-6 py-3 sm:px-5 sm:py-2 rounded-full text-base sm:text-sm font-medium bg-emerald-800 text-amber-50 disabled:opacity-40"
+            >
+              {saving ? "Saving…" : "Save recipe"}
+            </button>
+          </div>
         </div>
       </div>
     </div>
@@ -1979,22 +2311,26 @@ function IngredientRow({
 function ShoppingListView({
   list,
   onToggle,
+  onSetHave,
   onRebuild,
   onClearChecked,
   onAdd,
 }: {
   list: ShoppingItem[];
   onToggle: (id: string) => void;
+  onSetHave: (id: string, have: boolean) => void;
   onRebuild: () => void;
   onClearChecked: () => void;
   onAdd: (name: string) => void;
 }) {
   const [newItemName, setNewItemName] = useState("");
-  const sortedList = useMemo(
-    () => [...list].sort((a, b) => Number(a.checked) - Number(b.checked)),
+  const [showHave, setShowHave] = useState(false);
+  const toBuy = useMemo(
+    () => list.filter((i) => !i.have).sort((a, b) => Number(a.checked) - Number(b.checked)),
     [list]
   );
-  const hasChecked = list.some((item) => item.checked);
+  const haveItems = list.filter((i) => i.have);
+  const checkedCount = toBuy.filter((i) => i.checked).length;
 
   function submitAdd(e: FormEvent) {
     e.preventDefault();
@@ -2009,12 +2345,12 @@ function ShoppingListView({
         <div>
           <h1 className="font-display text-[32px] font-semibold tracking-tight text-stone-900">Shopping list</h1>
           <p className="text-[13px] text-black/45 mt-1">
-            {list.length} item{list.length === 1 ? "" : "s"}
-            {hasChecked ? ` · ${list.filter((i) => i.checked).length} checked` : ""}
+            {toBuy.length} item{toBuy.length === 1 ? "" : "s"}
+            {checkedCount > 0 ? ` · ${checkedCount} checked` : ""}
           </p>
         </div>
         <div className="flex items-center gap-2.5">
-          {hasChecked && (
+          {checkedCount > 0 && (
             <button
               onClick={onClearChecked}
               className="text-[13px] font-medium px-4 py-[11px] rounded-full bg-white border border-black/[0.09] text-orange-700"
@@ -2050,30 +2386,78 @@ function ShoppingListView({
       {list.length === 0 ? (
         <EmptyState title="No shopping list yet" body="Plan some meals for the week, then build your list from there." />
       ) : (
-        <div className="bg-white border border-black/[0.07] rounded-2xl divide-y divide-black/[0.06]">
-          {sortedList.map((item) => (
-            <button key={item.id} onClick={() => onToggle(item.id)} className="w-full flex items-center gap-3 px-4 py-3.5 text-left">
-              <span
-                className={`w-5 h-5 rounded-full border flex items-center justify-center flex-shrink-0 ${
-                  item.checked ? "bg-[#0f4a35] border-[#0f4a35]" : "border-black/20"
-                }`}
+        <>
+          {toBuy.length === 0 ? (
+            <p className="text-sm text-stone-500 bg-white border border-black/[0.07] rounded-2xl px-4 py-5 text-center">
+              Nothing left to buy.
+            </p>
+          ) : (
+            <div className="bg-white border border-black/[0.07] rounded-2xl divide-y divide-black/[0.06]">
+              {toBuy.map((item) => (
+                <div key={item.id} className="flex items-center">
+                  <button onClick={() => onToggle(item.id)} className="flex-1 min-w-0 flex items-center gap-3 pl-4 pr-2 py-3.5 text-left">
+                    <span
+                      className={`w-5 h-5 rounded-full border flex items-center justify-center flex-shrink-0 ${
+                        item.checked ? "bg-[#0f4a35] border-[#0f4a35]" : "border-black/20"
+                      }`}
+                    >
+                      {item.checked && <Check size={12} className="text-white" />}
+                    </span>
+                    <div className="flex-1 min-w-0">
+                      <p className={`text-sm ${item.checked ? "line-through text-black/35" : "text-stone-800"}`}>{item.name}</p>
+                      {item.recipes && item.recipes.length > 0 && (
+                        <p className="text-[11px] text-stone-400">for {item.recipes.join(", ")}</p>
+                      )}
+                    </div>
+                    {item.unit && (
+                      <span className={`text-sm font-medium whitespace-nowrap ${item.checked ? "text-stone-300" : "text-stone-600"}`}>
+                        {Math.round(item.quantity * 100) / 100} {item.unit}
+                      </span>
+                    )}
+                  </button>
+                  {/* Already in the kitchen: off the list without being "bought". */}
+                  {!item.checked && (
+                    <button
+                      onClick={() => onSetHave(item.id, true)}
+                      title="We already have this"
+                      className="mr-3 flex-shrink-0 text-[12px] font-medium px-3 py-2 rounded-full border border-black/[0.09] text-black/55 hover:text-black/80 hover:border-black/20"
+                    >
+                      Have it
+                    </button>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+
+          {haveItems.length > 0 && (
+            <div className="mt-4">
+              <button
+                onClick={() => setShowHave((v) => !v)}
+                className="flex items-center gap-1.5 text-[13px] font-medium text-black/50 hover:text-black/75 px-1 py-2"
               >
-                {item.checked && <Check size={12} className="text-white" />}
-              </span>
-              <div className="flex-1">
-                <p className={`text-sm ${item.checked ? "line-through text-black/35" : "text-stone-800"}`}>{item.name}</p>
-                {item.recipes && item.recipes.length > 0 && (
-                  <p className="text-[11px] text-stone-400">for {item.recipes.join(", ")}</p>
-                )}
-              </div>
-              {item.unit && (
-                <span className={`text-sm font-medium ${item.checked ? "text-stone-300" : "text-stone-600"}`}>
-                  {Math.round(item.quantity * 100) / 100} {item.unit}
-                </span>
+                <ChevronDown size={15} className={`transition-transform ${showHave ? "" : "-rotate-90"}`} />
+                Already have · {haveItems.length}
+              </button>
+              {showHave && (
+                <div className="mt-1 bg-white/60 border border-black/[0.06] rounded-2xl divide-y divide-black/[0.05]">
+                  {haveItems.map((item) => (
+                    <div key={item.id} className="flex items-center gap-3 pl-4 pr-3 py-2.5">
+                      <p className="flex-1 min-w-0 text-sm text-black/45">{item.name}</p>
+                      <button
+                        onClick={() => onSetHave(item.id, false)}
+                        title="Put it back on the list"
+                        className="flex-shrink-0 text-[12px] font-medium px-3 py-1.5 rounded-full text-emerald-800 hover:bg-emerald-50"
+                      >
+                        Need it
+                      </button>
+                    </div>
+                  ))}
+                </div>
               )}
-            </button>
-          ))}
-        </div>
+            </div>
+          )}
+        </>
       )}
     </div>
   );

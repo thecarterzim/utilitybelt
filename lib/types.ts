@@ -47,6 +47,10 @@ export type Recipe = {
   // What gets done ahead of time on prep day (Thursday) — one step per line,
   // same convention as `instructions`. Blank means "nothing to prep ahead".
   prepSteps?: string;
+  // Public URL of the recipe's photo (in the "recipe-images" storage bucket).
+  // Left undefined on a save means "don't touch the stored photo"; null
+  // clears it.
+  imageUrl?: string | null;
 };
 
 // "This week" buckets — the week is planned by role, not by day. "make" is
@@ -67,6 +71,11 @@ export type ShoppingItem = {
   unit: string;
   recipes: string[];
   checked: boolean;
+  // "Already have it" — off the to-buy list, but kept so a rebuild from the
+  // week doesn't bring it back.
+  have: boolean;
+  // "recipe" items are regenerated from the week; "manual" ones were typed in.
+  source: "recipe" | "manual";
 };
 
 // ---------- Recipe import ----------
@@ -103,6 +112,12 @@ export type RecipeImportPayload = {
     ingredients: ImportIngredient[];
     sourceUrl?: string | null;
     prepSteps?: string;
+    // The source page's photo (og:image), as found at import. Copied into
+    // our own storage when the recipe is saved.
+    imageUrl?: string | null;
+    // Set when tidying up a recipe that's already saved: the import updates
+    // it in place (keeping its spot in the week) instead of adding a copy.
+    id?: string;
   };
   newIngredients: NewLibraryIngredientInput[];
 };

@@ -33,6 +33,10 @@ alter table shopping_list_items add column if not exists source text not null de
 alter table shopping_list_items drop constraint if exists shopping_list_items_source_check;
 alter table shopping_list_items add constraint shopping_list_items_source_check check (source in ('recipe', 'manual'));
 
+-- "Already have": off the to-buy list but kept, so a rebuild from the week
+-- doesn't bring it back. Cleared by "Start new week".
+alter table shopping_list_items add column if not exists have boolean not null default false;
+
 -- Shared ingredient library, canonical in grams. "grams" base_unit
 -- ingredients (produce, flour, oil, spices — anything commonly measured by
 -- weight OR volume) store rates PER GRAM; "count" base_unit ingredients
@@ -130,6 +134,10 @@ where jsonb_array_length(ingredients) > 0
 -- from, and what gets done ahead on prep day. Both optional.
 alter table recipes add column if not exists source_url text;
 alter table recipes add column if not exists prep_steps text not null default '';
+
+-- The recipe's photo: a public URL in the "recipe-images" storage bucket
+-- (copied there from the source page or uploaded in the editor). Optional.
+alter table recipes add column if not exists image_url text;
 
 -- "This week": recipes chosen for the current week, grouped into buckets
 -- (what Kristine makes on prep day, what she preps ahead, other dinners,

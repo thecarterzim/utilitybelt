@@ -6,6 +6,8 @@ import { createAdminClient } from "@/lib/supabase/server";
 import type { LibraryIngredient } from "@/lib/types";
 
 // POST { url?: string, text?: string, images?: [{ mediaType, data }] }
+//   or { handwritten: true, text: string, sourceUrl?: string } to tidy up a
+//      recipe typed into the app (the link is kept, not fetched)
 //   -> { payload: RecipeImportPayload, notes: string, source: {...} }
 //   -> { error: string, needsScreenshot?: true }
 //
@@ -28,7 +30,7 @@ async function loadLibrary(): Promise<LibraryIngredient[]> {
 }
 
 export async function POST(request: Request) {
-  let body: { url?: unknown; text?: unknown; images?: unknown };
+  let body: { url?: unknown; text?: unknown; images?: unknown; handwritten?: unknown; sourceUrl?: unknown };
   try {
     body = await request.json();
   } catch {
@@ -50,10 +52,23 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: "Give me a link, some text, or a photo." }, { status: 400 });
   }
 
+  if (body.handwritten === true) {
+    const sourceUrl = typeof body.sourceUrl === "string" && /^https?:\/\//i.test(body.sourceUrl.trim()) ? body.sourceUrl.trim() : null;
+    try {
+      const library = await loadLibrary();
+      const result = await parseRecipe({ text: pastedText, sourceUrl, sourceKind: "handwritten" }, library);
+      return NextResponse.json({ ...result, source: { kind: "handwritten" } });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : "Something went wrong.";
+      return NextResponse.json({ error: message }, { status: 500 });
+    }
+  }
+
   try {
     let text = pastedText;
     let sourceKind: "instagram" | "web" | "text" | "photo" = images.length > 0 && !text ? "photo" : "text";
     let sourceUrl: string | null = null;
+    let imageUrl: string | null = null;
     let sourceInfo: Record<string, unknown> = {};
 
     if (url) {
@@ -74,6 +89,7 @@ export async function POST(request: Request) {
         );
       }
       sourceUrl = fetched.url;
+      imageUrl = fetched.imageUrl ?? null;
       sourceInfo = { kind: fetched.kind, title: fetched.title, chars: fetched.text.length };
       if (fetched.blockedReason && !pastedText && images.length === 0) {
         return NextResponse.json(
@@ -93,6 +109,9 @@ export async function POST(request: Request) {
 
     const library = await loadLibrary();
     const result = await parseRecipe({ text, images, sourceUrl, sourceKind }, library);
+    // The page's photo rides along on the payload; it's copied into our own
+    // storage when the recipe is saved (importRecipeAction).
+    if (imageUrl && result.payload?.recipe) result.payload.recipe.imageUrl = imageUrl;
     return NextResponse.json({ ...result, source: sourceInfo });
   } catch (err) {
     const message = err instanceof Error ? err.message : "Something went wrong.";

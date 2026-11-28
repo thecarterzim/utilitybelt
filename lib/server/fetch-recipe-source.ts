@@ -20,6 +20,8 @@ export type FetchedSource = {
   kind: "instagram" | "web";
   title: string | null;
   text: string;
+  // The page's main photo (og:image, else the JSON-LD Recipe image), if any.
+  imageUrl?: string | null;
   // Set when the source clearly doesn't contain the recipe itself — the
   // caller should ask for a screenshot or pasted text instead.
   blockedReason?: string;
@@ -51,6 +53,51 @@ function metaContent(html: string, attr: "property" | "name", key: string): stri
   const re = new RegExp(`<meta\\s+${attr}="${key}"\\s+content="([^"]*)"`, "i");
   const m = html.match(re);
   return m ? decodeEntities(m[1]) : null;
+}
+
+function absoluteUrl(maybe: string | null | undefined, base: string): string | null {
+  if (!maybe) return null;
+  try {
+    const u = new URL(maybe, base);
+    return /^https?:$/.test(u.protocol) ? u.toString() : null;
+  } catch {
+    return null;
+  }
+}
+
+// JSON-LD "image" can be a string, an array of strings, or ImageObject(s).
+function jsonLdImage(node: JsonLdNode | null): string | null {
+  const img = node?.image as unknown;
+  const first = Array.isArray(img) ? img[0] : img;
+  if (typeof first === "string") return first;
+  if (first && typeof first === "object" && typeof (first as { url?: unknown }).url === "string") {
+    return (first as { url: string }).url;
+  }
+  return null;
+}
+
+// TikTok pages don't reliably carry og:image to a server fetch, but its
+// public oEmbed endpoint returns the video's cover image.
+async function tiktokThumbnail(url: string): Promise<string | null> {
+  try {
+    const res = await fetch(`https://www.tiktok.com/oembed?url=${encodeURIComponent(url)}`, {
+      signal: AbortSignal.timeout(10_000),
+    });
+    if (!res.ok) return null;
+    const data = (await res.json()) as { thumbnail_url?: unknown };
+    return typeof data.thumbnail_url === "string" ? data.thumbnail_url : null;
+  } catch {
+    return null;
+  }
+}
+
+function isTikTokUrl(url: string): boolean {
+  try {
+    const host = new URL(url).hostname.replace(/^www\./, "");
+    return host === "tiktok.com" || host.endsWith(".tiktok.com");
+  } catch {
+    return false;
+  }
 }
 
 function htmlToText(html: string): string {
@@ -189,7 +236,8 @@ export async function fetchRecipeSource(rawUrl: string): Promise<FetchedSource> 
 
     const gated = /comment\s+["“]?\s*\w+\s*["”]?\s+(and|&)\s+i['’]ll\s+(send|dm)/i.test(text)
       && !/ingredients?\s*[:\n]/i.test(text);
-    const result: FetchedSource = { url, kind: "instagram", title: author, text };
+    const imageUrl = absoluteUrl(metaContent(html, "property", "og:image"), url);
+    const result: FetchedSource = { url, kind: "instagram", title: author, text, imageUrl };
     if (!text || text.length < 80) {
       result.blockedReason = "Instagram didn't return the caption for this post.";
     } else if (gated) {
@@ -201,7 +249,11 @@ export async function fetchRecipeSource(rawUrl: string): Promise<FetchedSource> 
   const title = metaContent(html, "property", "og:title") ?? html.match(/<title[^>]*>([^<]*)<\/title>/i)?.[1]?.trim() ?? null;
   const recipeNode = extractJsonLdRecipe(html);
   const text = recipeNode ? recipeNodeToText(recipeNode) : htmlToText(html).slice(0, MAX_TEXT_CHARS);
-  const result: FetchedSource = { url, kind: "web", title: title ? decodeEntities(title) : null, text };
+  const imageUrl =
+    absoluteUrl(metaContent(html, "property", "og:image") ?? metaContent(html, "name", "twitter:image"), url) ??
+    absoluteUrl(jsonLdImage(recipeNode), url) ??
+    (isTikTokUrl(url) ? await tiktokThumbnail(url) : null);
+  const result: FetchedSource = { url, kind: "web", title: title ? decodeEntities(title) : null, text, imageUrl };
   if (text.length < 80) result.blockedReason = "The page didn't contain any readable text.";
   return result;
 }

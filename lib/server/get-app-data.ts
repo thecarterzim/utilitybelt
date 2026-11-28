@@ -20,6 +20,7 @@ export async function getAppData() {
     instructions: r.instructions,
     sourceUrl: r.source_url ?? null,
     prepSteps: r.prep_steps ?? "",
+    imageUrl: r.image_url ?? null,
   }));
 
   const initialShoppingList: ShoppingItem[] = (shoppingRes.data || []).map((row) => ({
@@ -29,6 +30,8 @@ export async function getAppData() {
     unit: row.unit,
     recipes: row.recipe_names || [],
     checked: row.checked,
+    have: Boolean(row.have),
+    source: row.source === "manual" ? "manual" : "recipe",
   }));
 
   const initialIngredientLibrary: LibraryIngredient[] = (ingredientsRes.data || []).map((row) => ({

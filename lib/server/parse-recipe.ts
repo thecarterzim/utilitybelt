@@ -24,7 +24,7 @@ export type ParseInput = {
   text?: string;
   images?: ParseImage[];
   sourceUrl?: string | null;
-  sourceKind?: "instagram" | "web" | "text" | "photo";
+  sourceKind?: "instagram" | "web" | "text" | "photo" | "handwritten";
 };
 
 export type ParseResult = {
@@ -43,6 +43,9 @@ const DraftIngredient = z.object({
   // Only meaningful for new ingredients: whether it's the sort of thing
   // that's always on hand (salt, oil, dried spices).
   pantryStaple: z.boolean(),
+  // Carries a hand-typed recipe's flexible ("swap in what you like")
+  // ingredients through a tidy-up. Always "fixed" for anything else.
+  flex: z.enum(["fixed", "flexible", "flexible_off"]),
 });
 
 const RecipeDraft = z.object({
@@ -66,11 +69,12 @@ function systemPrompt(library: LibraryIngredient[]): string {
 
 Rules for ingredients:
 - One entry per ingredient line, in the source's order. Name in Title Case with purpose context stripped ("Cilantro for garnish" → "Cilantro"), but keep qualifiers that change what you'd buy ("Unsalted Butter", "Coconut Milk (Full-Fat)"). Canned goods carry the size: "Diced Tomatoes (14oz Can)".
-- If the source groups ingredients (e.g. "For the sauce"), emit a kind:"section" entry with that title before the group. For a section entry set quantity "", unit "unit", libraryId null, pantryStaple false.
+- If the source groups ingredients (e.g. "For the sauce"), emit a kind:"section" entry with that title before the group. For a section entry set quantity "", unit "unit", libraryId null, pantryStaple false, flex "fixed".
 - quantity is a decimal string ("0.5", not "1/2"). "Juice of 1 lemon" → quantity "1", unit "count", name "Lemon". Unquantified items ("salt to taste") → quantity "1", unit "unit".
 - unit must be one of: ${UNITS.join(", ")}. Use "count" for whole items (eggs, lemons, garlic cloves, pitas), "can" for cans, "unit" only when nothing else fits.
 - Match each ingredient against the library below. Use a library id only when it is clearly the same thing to buy (case and plural differences are fine; "Olive Oil" matches "olive oil"; "Extra Virgin Olive Oil" does NOT match "Olive Oil"). Otherwise libraryId null.
 - pantryStaple is true only for new ingredients that are basics always on hand: salt, pepper, cooking oils, dried spices and herbs, vinegars, baking soda/powder, common condiments. Fresh produce, proteins, dairy and anything perishable are false.
+- flex is "fixed" unless the line is marked "[flexible]" (→ "flexible") or "[flexible, off by default]" (→ "flexible_off"); only recipes typed into the app carry those markers.
 
 Instructions: one clear step per array entry, in order, in your own words but keeping every temperature, time and quantity exact. If a step belongs to a section, prefix it with the section title in square brackets and upper case, e.g. "[SAUCE] Whisk everything together.".
 
@@ -130,8 +134,8 @@ function draftToPayload(draft: RecipeDraftT, library: LibraryIngredient[], sourc
       unit: line.unit,
       libraryId: matched,
       newIngredientRef,
-      isFlex: false,
-      flexDefault: false,
+      isFlex: line.flex !== "fixed",
+      flexDefault: line.flex === "flexible",
     });
   }
 
@@ -149,6 +153,17 @@ function draftToPayload(draft: RecipeDraftT, library: LibraryIngredient[], sourc
   };
 }
 
+// A recipe typed into the app is already "the source", so the job is polish,
+// not extraction. Two deliberate exceptions to "only what the source says":
+// ingredients the steps use but the list forgot, and amounts left blank. Both
+// have to be called out in notes so the review screen shows them.
+const HANDWRITTEN_INTRO = `Here is a recipe someone typed into the app by hand. Tidy it into the same polished format as an imported recipe while keeping it their recipe: the same dish, ingredients and method. Fix capitalization, spelling and wording, make each step one clear instruction, and write prepSteps as you would for any recipe.
+
+Two exceptions to extracting only what's written:
+- If a step uses an ingredient that isn't in the list (e.g. "season with salt"), add it to the ingredients.
+- If an ingredient has no amount, suggest a typical amount for the stated servings.
+In notes, name the ingredients you added and the amounts you suggested, and flag anything that doesn't add up (e.g. a step that uses an ingredient the recipe name or list contradicts).`;
+
 export async function parseRecipe(input: ParseInput, library: LibraryIngredient[]): Promise<ParseResult> {
   if (!process.env.ANTHROPIC_API_KEY) {
     throw new Error("Missing ANTHROPIC_API_KEY — add it to .env.local to use recipe import.");
@@ -164,7 +179,9 @@ export async function parseRecipe(input: ParseInput, library: LibraryIngredient[
     content.push({ type: "image", source: { type: "base64", media_type: img.mediaType, data: img.data } });
   }
   const intro =
-    input.sourceKind === "instagram"
+    input.sourceKind === "handwritten"
+      ? HANDWRITTEN_INTRO
+      : input.sourceKind === "instagram"
       ? "Here is the caption of an Instagram post. Extract the recipe from it."
       : input.sourceKind === "web"
         ? "Here is the text of a recipe web page. Extract the recipe from it."

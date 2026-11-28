@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { BookOpen, ChevronDown, Link as LinkIcon, Pencil, Plus, Search } from "lucide-react";
 import { EmptyState } from "@/components/EmptyState";
+import { RecipePhoto } from "@/components/RecipePhoto";
 import { CATEGORIES, CATEGORY_INK, CATEGORY_RAIL } from "@/lib/constants";
 import type { Recipe } from "@/lib/types";
 
@@ -169,8 +170,14 @@ export function RecipesView({
                 <button
                   key={r.id}
                   onClick={() => onOpen(r.id)}
-                  className="text-left flex bg-[#fdf9ec] border border-[#f0dd9c] rounded-[14px] overflow-hidden hover:border-[#e6cf7d] hover:bg-[#fffdf4] transition-colors"
+                  className="text-left flex flex-col bg-[#fdf9ec] border border-[#f0dd9c] rounded-[14px] overflow-hidden hover:border-[#e6cf7d] hover:bg-[#fffdf4] transition-colors"
                 >
+                  <RecipePhoto
+                    src={r.imageUrl}
+                    alt={r.name}
+                    className="w-full aspect-[16/10] object-cover border-b border-[#f0dd9c]"
+                  />
+                  <div className="flex flex-1">
                   <span className="w-1.5 flex-none" style={{ background: rail }} />
                   <div className="flex-1 p-[18px] min-w-0">
                     <div className="flex items-baseline gap-2.5 mb-2.5">
@@ -190,6 +197,7 @@ export function RecipesView({
                     <div className="text-[12.5px] text-black/45 mt-3">
                       {r.servings} serving{String(r.servings) === "1" ? "" : "s"}
                     </div>
+                  </div>
                   </div>
                 </button>
               );

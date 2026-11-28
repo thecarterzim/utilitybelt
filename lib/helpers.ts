@@ -1,4 +1,4 @@
-import type { Ingredient, Recipe } from "./types";
+import type { Ingredient, LibraryIngredient, Recipe, ShoppingItem, WeekItem } from "./types";
 
 export function generateId() {
   return Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
@@ -130,4 +130,82 @@ export function sectionStepIndex(
     if (idx !== -1) map.set(section.key, idx);
   }
   return map;
+}
+
+// Shopping list lines are merged by name + unit, so "2 cup Lentils" from two
+// recipes becomes one line. The same key carries checked/have state across a
+// rebuild, since a rebuild recreates every recipe-derived row.
+export function shoppingKey(name: string, unit: string): string {
+  return name.trim().toLowerCase() + "|" + (unit || "");
+}
+
+// The shopping list builds from "This week": every bucket, every recipe in
+// it, once each. Pantry staples are skipped; flex ingredients use the
+// recipe's own defaults since a week bucket has no per-occurrence choice.
+export function buildShoppingItems(
+  weekItems: WeekItem[],
+  recipes: Recipe[],
+  library: LibraryIngredient[]
+): ShoppingItem[] {
+  const map: Record<string, { name: string; unit: string; quantity: number; recipes: Set<string> }> = {};
+
+  const seen = new Set<string>();
+  weekItems.forEach((item) => {
+    if (seen.has(item.recipeId)) return;
+    seen.add(item.recipeId);
+    const recipe = recipes.find((r) => r.id === item.recipeId);
+    if (!recipe) return;
+    (recipe.ingredients || []).forEach((ing) => {
+      if (ing.isSectionHeader) return;
+      if (!ing.name || !ing.name.trim()) return;
+      const linkedLibraryEntry = ing.libraryId ? library.find((l) => l.id === ing.libraryId) : null;
+      if (linkedLibraryEntry?.pantryStaple) return;
+      if (ing.isFlex && !ing.flexDefault) return;
+      const key = shoppingKey(ing.name, ing.unit);
+      if (!map[key]) {
+        map[key] = { name: ing.name.trim(), unit: ing.unit || "", quantity: 0, recipes: new Set() };
+      }
+      map[key].quantity += parseFloat(ing.quantity) || 0;
+      map[key].recipes.add(recipe.name);
+    });
+  });
+
+  return Object.values(map)
+    .map((item) => ({
+      id: generateId(),
+      name: item.name,
+      unit: item.unit,
+      quantity: item.quantity,
+      recipes: Array.from(item.recipes),
+      checked: false,
+      have: false,
+      source: "recipe" as const,
+    }))
+    .sort((a, b) => a.name.localeCompare(b.name));
+}
+
+// A recipe typed into the form, written out as plain text for the importer
+// to tidy up — the same path a pasted recipe takes. Flexible ingredients get
+// a marker the importer reads back (see lib/server/parse-recipe.ts).
+export function recipeToText(recipe: Recipe): string {
+  const lines = [
+    `Recipe name: ${recipe.name.trim()}`,
+    `Category: ${recipe.category}`,
+    `Servings: ${recipe.servings}`,
+    "",
+    "Ingredients:",
+  ];
+  for (const ing of recipe.ingredients) {
+    if (ing.isSectionHeader) {
+      lines.push("", ing.name.trim() ? `${ing.name.trim()}:` : "---");
+      continue;
+    }
+    if (!ing.name.trim()) continue;
+    const amount = ing.quantity.trim() ? `${ing.quantity.trim()} ${ing.unit} ` : "";
+    const flex = ing.isFlex ? (ing.flexDefault ? " [flexible]" : " [flexible, off by default]") : "";
+    lines.push(`- ${amount}${ing.name.trim()}${flex}`);
+  }
+  lines.push("", "Instructions:", recipe.instructions.trim() || "(none written)");
+  if (recipe.prepSteps?.trim()) lines.push("", "Prep ahead:", recipe.prepSteps.trim());
+  return lines.join("\n");
 }
