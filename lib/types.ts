@@ -90,6 +90,12 @@ export type ShoppingItem = {
   // "recipe" items are regenerated from the week; "manual" ones were typed
   // in; "regular" ones come from the weekly regulars.
   source: "recipe" | "manual" | "regular";
+  // "Just this list" edits: override the ingredient library's section and
+  // buy size for this row. Null = use the library's.
+  section?: string | null;
+  buyLabel?: string | null;
+  buySize?: number | null;
+  buySizeUnit?: string | null;
 };
 
 // ---------- Recipe import ----------

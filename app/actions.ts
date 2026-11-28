@@ -48,6 +48,10 @@ function rowToShoppingItem(row: {
   checked: boolean;
   have: boolean;
   source: string;
+  section?: string | null;
+  buy_label?: string | null;
+  buy_size?: number | string | null;
+  buy_size_unit?: string | null;
 }): ShoppingItem {
   return {
     id: row.id,
@@ -58,6 +62,10 @@ function rowToShoppingItem(row: {
     checked: row.checked,
     have: Boolean(row.have),
     source: row.source === "manual" || row.source === "regular" ? row.source : "recipe",
+    section: row.section ?? null,
+    buyLabel: row.buy_label ?? null,
+    buySize: row.buy_size == null ? null : Number(row.buy_size),
+    buySizeUnit: row.buy_size_unit ?? null,
   };
 }
 
@@ -98,11 +106,12 @@ export async function syncShoppingListAction(
   const supabase = createAdminClient();
 
   // A rebuild recreates every recipe row, so carry over what's already been
-  // checked off or marked "have" (matched by name + unit). Otherwise editing
+  // checked off, marked "have", or edited for this list (matched by name +
+  // unit). Otherwise editing
   // a recipe mid-shop would uncheck everything and bring back what's on hand.
   const { data: previous, error: previousError } = await supabase
     .from("shopping_list_items")
-    .select("name, unit, checked, have")
+    .select("name, unit, checked, have, section, buy_label, buy_size, buy_size_unit")
     .eq("source", "recipe");
   if (previousError) throw new Error(previousError.message);
   const previousState = new Map((previous || []).map((row) => [shoppingKey(row.name, row.unit), row]));
@@ -125,6 +134,10 @@ export async function syncShoppingListAction(
         recipe_names: item.recipes,
         checked: prev?.checked ?? item.checked,
         have: prev?.have ?? item.have,
+        section: prev?.section ?? null,
+        buy_label: prev?.buy_label ?? null,
+        buy_size: prev?.buy_size ?? null,
+        buy_size_unit: prev?.buy_size_unit ?? null,
         source: "recipe",
       };
     });
@@ -399,6 +412,120 @@ export async function clearShoppingListAction(): Promise<void> {
   const supabase = createAdminClient();
   const { error } = await supabase.from("shopping_list_items").delete().not("id", "is", null);
   if (error) throw new Error(error.message);
+}
+
+// ---------- Editing a shopping list line ----------
+
+export type ShoppingLineEdit = {
+  name: string;
+  section: string | null;
+  buyLabel: string | null;
+  buySize: number | null;
+  buySizeUnit: string | null;
+};
+
+function cleanBuy(edit: ShoppingLineEdit) {
+  const complete = !!(edit.buyLabel?.trim() && edit.buySize && edit.buySize > 0 && edit.buySizeUnit);
+  return {
+    buy_label: complete ? edit.buyLabel!.trim() : null,
+    buy_size: complete ? edit.buySize : null,
+    buy_size_unit: complete ? edit.buySizeUnit : null,
+  };
+}
+
+// "Just this list": renames the line's rows and gives them their own
+// section and buy size, leaving the ingredient library alone.
+export async function editShoppingItemsAction(ids: string[], edit: ShoppingLineEdit): Promise<ShoppingItem[]> {
+  const name = edit.name.trim();
+  if (!name || ids.length === 0) throw new Error("Nothing to save.");
+  const supabase = createAdminClient();
+  const { data, error } = await supabase
+    .from("shopping_list_items")
+    .update({ name, section: edit.section || null, ...cleanBuy(edit) })
+    .in("id", ids)
+    .select();
+  if (error) throw new Error(error.message);
+  return (data || []).map(rowToShoppingItem);
+}
+
+// "Ingredient library": saves the name, section and buy size on the library
+// ingredient so every future list uses them — creating the ingredient if the
+// line had none (a hand-typed item). A rename also renames the ingredient in
+// every recipe linked to it. The line's own overrides are cleared, since the
+// library now says the same thing.
+export async function saveShoppingLineToLibraryAction(
+  ids: string[],
+  edit: ShoppingLineEdit,
+  libraryId: string | null
+): Promise<{ ingredient: LibraryIngredient; items: ShoppingItem[]; recipes: Recipe[] } | { error: string }> {
+  const name = edit.name.trim();
+  if (!name) return { error: "Give it a name." };
+  const supabase = createAdminClient();
+  const fields = { section: edit.section || null, ...cleanBuy(edit) };
+
+  let ingredient: LibraryIngredient;
+  let previousName: string | null = null;
+  if (libraryId) {
+    const { data: existing, error: findError } = await supabase
+      .from("ingredients")
+      .select("name")
+      .eq("id", libraryId)
+      .single();
+    if (findError || !existing) throw new Error(findError?.message || "That ingredient no longer exists.");
+    previousName = existing.name;
+    const { data, error } = await supabase
+      .from("ingredients")
+      .update({ name, ...fields })
+      .eq("id", libraryId)
+      .select()
+      .single<IngredientLibraryRow>();
+    // Returned rather than thrown: production hides thrown messages.
+    if (error?.code === "23505") return { error: `There's already an ingredient called “${name}”.` };
+    if (error || !data) throw new Error(error?.message || "Couldn't save.");
+    ingredient = rowToLibraryIngredient(data);
+  } else {
+    ingredient = await saveLibraryIngredientAction({
+      name,
+      pantryStaple: false,
+      section: fields.section,
+      buyLabel: fields.buy_label,
+      buySize: fields.buy_size,
+      buySizeUnit: fields.buy_size_unit,
+    });
+  }
+
+  // Keep recipes in step with a rename, so the next rebuild uses the new name.
+  const changedRecipes: Recipe[] = [];
+  if (previousName !== null && previousName !== ingredient.name) {
+    const { data: recipeRows, error } = await supabase.from("recipes").select("*");
+    if (error) throw new Error(error.message);
+    for (const row of (recipeRows || []) as RecipeRow[]) {
+      let touched = false;
+      const ingredients = row.ingredients.map((ing) => {
+        if (ing.isSectionHeader || ing.libraryId !== ingredient.id || ing.name === ingredient.name) return ing;
+        touched = true;
+        return { ...ing, name: ingredient.name };
+      });
+      if (!touched) continue;
+      const { data: saved, error: saveError } = await supabase
+        .from("recipes")
+        .update({ ingredients })
+        .eq("id", row.id)
+        .select()
+        .single<RecipeRow>();
+      if (saveError || !saved) throw new Error(saveError?.message || "Couldn't update a recipe.");
+      changedRecipes.push(rowToRecipe(saved));
+    }
+  }
+
+  const { data: items, error: itemsError } = await supabase
+    .from("shopping_list_items")
+    .update({ name: ingredient.name, section: null, buy_label: null, buy_size: null, buy_size_unit: null })
+    .in("id", ids)
+    .select();
+  if (itemsError) throw new Error(itemsError.message);
+
+  return { ingredient, items: (items || []).map(rowToShoppingItem), recipes: changedRecipes };
 }
 
 // ---------- Weekly regulars ----------

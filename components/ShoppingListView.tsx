@@ -2,10 +2,11 @@
 
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { FormEvent, ReactNode } from "react";
-import { Check, ChevronDown, MoreHorizontal, Plus, RefreshCw, Repeat, ShoppingCart, Trash2, X } from "lucide-react";
+import { Check, ChevronDown, MoreHorizontal, Pencil, Plus, RefreshCw, Repeat, ShoppingCart, Trash2, X } from "lucide-react";
 import { ConfirmModal } from "@/components/ConfirmModal";
 import { EmptyState } from "@/components/EmptyState";
-import { groupShoppingLines, linesBySection, weekStaples, type ShoppingLine } from "@/lib/shopping";
+import { SHOPPING_SECTIONS, UNITS } from "@/lib/constants";
+import { buyAmountFor, groupShoppingLines, linesBySection, weekStaples, type ShoppingLine } from "@/lib/shopping";
 import type { LibraryIngredient, Recipe, ShoppingItem, ShoppingRegular, WeekItem } from "@/lib/types";
 
 const STORE_MODE_KEY = "larder.storeMode";
@@ -45,6 +46,7 @@ export function ShoppingListView({
   onAddRegular,
   onRemoveRegular,
   onAddRegularsToList,
+  onEditLine,
 }: {
   list: ShoppingItem[];
   library: LibraryIngredient[];
@@ -60,12 +62,15 @@ export function ShoppingListView({
   onAddRegular: (name: string) => void;
   onRemoveRegular: (id: string) => void;
   onAddRegularsToList: () => void;
+  // Resolves to an error message, or null when saved.
+  onEditLine: (line: ShoppingLine, edit: LineEdit, scope: "list" | "library") => Promise<string | null>;
 }) {
   const [newItemName, setNewItemName] = useState("");
   const [showHave, setShowHave] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const [confirmClear, setConfirmClear] = useState(false);
   const [showRegulars, setShowRegulars] = useState(false);
+  const [editingLine, setEditingLine] = useState<ShoppingLine | null>(null);
   const storeMode = useSyncExternalStore(subscribeStoreMode, readStoreMode, () => false);
   const [openDoneSections, setOpenDoneSections] = useState<Set<string>>(new Set());
   const menuRef = useRef<HTMLDivElement>(null);
@@ -176,6 +181,15 @@ export function ShoppingListView({
             </span>
           )}
         </button>
+        {!storeMode && (
+          <button
+            onClick={() => setEditingLine(line)}
+            title="Edit"
+            className="mr-1 w-8 h-8 flex-shrink-0 flex items-center justify-center rounded-full text-black/35 hover:text-black/70 hover:bg-black/[0.04]"
+          >
+            <Pencil size={13} />
+          </button>
+        )}
         {/* Already in the kitchen: off the list without being "bought". */}
         {!line.checked && !storeMode && (
           <button
@@ -428,6 +442,18 @@ export function ShoppingListView({
         />
       )}
 
+      {editingLine && (
+        <EditLineModal
+          line={editingLine}
+          onSave={async (edit, scope) => {
+            const error = await onEditLine(editingLine, edit, scope);
+            if (!error) setEditingLine(null);
+            return error;
+          }}
+          onClose={() => setEditingLine(null)}
+        />
+      )}
+
       {showRegulars && (
         <RegularsModal
           regulars={regulars}
@@ -560,6 +586,140 @@ function RegularsModal({
             {missingCount === 0 ? "All regulars are on the list" : `Add ${missingCount} to this week's list now`}
           </button>
         </div>
+      </div>
+    </div>
+  );
+}
+
+export type LineEdit = {
+  name: string;
+  section: string | null;
+  buyLabel: string | null;
+  buySize: number | null;
+  buySizeUnit: string | null;
+};
+
+function EditLineModal({
+  line,
+  onSave,
+  onClose,
+}: {
+  line: ShoppingLine;
+  onSave: (edit: LineEdit, scope: "list" | "library") => Promise<string | null>;
+  onClose: () => void;
+}) {
+  const [name, setName] = useState(line.name);
+  const [section, setSection] = useState(line.section === "Other" ? "" : line.section);
+  const [buyLabel, setBuyLabel] = useState(line.buy?.buyLabel ?? "");
+  const [buySize, setBuySize] = useState(line.buy ? String(line.buy.buySize) : "");
+  const [buySizeUnit, setBuySizeUnit] = useState(line.buy?.buySizeUnit ?? line.amounts[0]?.unit ?? "count");
+  const [saving, setSaving] = useState<"list" | "library" | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const size = parseFloat(buySize);
+  const edit: LineEdit = {
+    name: name.trim(),
+    section: section || null,
+    buyLabel: buyLabel.trim() || null,
+    buySize: Number.isFinite(size) && size > 0 ? size : null,
+    buySizeUnit: buySizeUnit || null,
+  };
+  const preview =
+    edit.buyLabel && edit.buySize && edit.buySizeUnit
+      ? buyAmountFor(line.amounts, { buyLabel: edit.buyLabel, buySize: edit.buySize, buySizeUnit: edit.buySizeUnit })
+      : "";
+  const recipeAmount = line.amounts.map((a) => `${Math.round(a.quantity * 100) / 100} ${a.unit}`).join(" + ");
+
+  async function save(scope: "list" | "library") {
+    if (!edit.name || saving) return;
+    setSaving(scope);
+    setError(null);
+    const message = await onSave(edit, scope);
+    setSaving(null);
+    if (message) setError(message);
+  }
+
+  const input = "px-3 py-2.5 rounded-lg border border-stone-200 bg-white text-base sm:text-sm focus:outline-none focus:ring-2 focus:ring-emerald-700";
+
+  return (
+    <div className="fixed inset-0 z-50 bg-stone-900/40 flex items-end sm:items-center justify-center p-0 sm:p-4" onClick={onClose}>
+      <div
+        className="bg-amber-50 w-full sm:max-w-md rounded-t-2xl sm:rounded-2xl p-5"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="flex items-center justify-between mb-4">
+          <h2 className="font-display text-xl text-stone-900">Edit item</h2>
+          <button onClick={onClose} className="w-8 h-8 flex items-center justify-center rounded-full text-stone-500 hover:bg-stone-200">
+            <X size={16} />
+          </button>
+        </div>
+
+        <label className="block text-xs font-medium text-stone-500 uppercase tracking-wide mb-1">Name</label>
+        <input autoFocus value={name} onChange={(e) => setName(e.target.value)} className={`w-full mb-4 ${input}`} />
+
+        <label className="block text-xs font-medium text-stone-500 uppercase tracking-wide mb-1">Section</label>
+        <select value={section} onChange={(e) => setSection(e.target.value)} className={`w-full mb-4 ${input}`}>
+          <option value="">Other</option>
+          {SHOPPING_SECTIONS.filter((s) => s !== "Other").map((s) => (
+            <option key={s} value={s}>
+              {s}
+            </option>
+          ))}
+        </select>
+
+        <label className="block text-xs font-medium text-stone-500 uppercase tracking-wide mb-1">One purchase holds</label>
+        <div className="flex items-center gap-2 text-sm text-stone-500">
+          <span>1</span>
+          <input value={buyLabel} onChange={(e) => setBuyLabel(e.target.value)} placeholder="box" className={`w-20 ${input}`} />
+          <span>=</span>
+          <input
+            value={buySize}
+            onChange={(e) => setBuySize(e.target.value)}
+            inputMode="decimal"
+            placeholder="3"
+            className={`w-16 ${input}`}
+          />
+          <select value={buySizeUnit} onChange={(e) => setBuySizeUnit(e.target.value)} className={input}>
+            {UNITS.map((u) => (
+              <option key={u} value={u}>
+                {u}
+              </option>
+            ))}
+          </select>
+        </div>
+        {(recipeAmount || preview) && (
+          <p className="text-xs text-stone-500 mt-2">
+            {recipeAmount && <>Recipes need {recipeAmount}</>}
+            {recipeAmount && preview && " → "}
+            {preview && <span className="font-semibold text-[#0f4a35]">buy {preview}</span>}
+          </p>
+        )}
+
+        {error && <p className="text-sm text-orange-700 mt-3">{error}</p>}
+
+        <p className="text-xs font-medium text-stone-500 uppercase tracking-wide mt-5 mb-2">Save for</p>
+        <div className="grid grid-cols-2 gap-2">
+          <button
+            onClick={() => save("list")}
+            disabled={!edit.name || !!saving}
+            className="py-2.5 rounded-xl border border-stone-300 bg-white text-sm font-semibold text-stone-800 disabled:opacity-40"
+          >
+            {saving === "list" ? "Saving…" : "Just this list"}
+          </button>
+          <button
+            onClick={() => save("library")}
+            disabled={!edit.name || !!saving}
+            className="py-2.5 rounded-xl bg-[#0f4a35] text-sm font-semibold text-white disabled:opacity-40"
+          >
+            {saving === "library" ? "Saving…" : "Ingredient library"}
+          </button>
+        </div>
+        <p className="text-[11px] text-stone-400 mt-2 leading-snug">
+          {line.libraryId
+            ? "Ingredient library updates this ingredient everywhere: future lists, and its name in every recipe that uses it."
+            : "Ingredient library adds it to your library, so future lists sort and size it the same way."}{" "}
+          Just this list changes only this week&apos;s item.
+        </p>
       </div>
     </div>
   );

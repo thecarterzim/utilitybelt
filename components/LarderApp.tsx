@@ -33,6 +33,8 @@ import {
   clearCheckedShoppingItemsAction,
   clearShoppingListAction,
   removeShoppingRegularAction,
+  editShoppingItemsAction,
+  saveShoppingLineToLibraryAction,
   deleteLibraryIngredientAction,
   deleteRecipeAction,
   importRecipeAction,
@@ -50,8 +52,10 @@ import { ConfirmModal } from "@/components/ConfirmModal";
 import CookingMode from "@/components/CookingMode";
 import { HomeView } from "@/components/HomeView";
 import { RecipePhoto } from "@/components/RecipePhoto";
+import { SourceBadge } from "@/components/SourceBadge";
 import { RecipesView } from "@/components/RecipesView";
-import { ShoppingListView } from "@/components/ShoppingListView";
+import { ShoppingListView, type LineEdit } from "@/components/ShoppingListView";
+import type { ShoppingLine } from "@/lib/shopping";
 import { WeekView } from "@/components/WeekView";
 import {
   CATEGORIES,
@@ -422,6 +426,37 @@ export default function LarderApp({
     }
   }
 
+  // An edit from the shopping list: either just this list's rows, or the
+  // ingredient library (which can also rename the ingredient in recipes).
+  async function editShoppingLine(line: ShoppingLine, edit: LineEdit, scope: "list" | "library"): Promise<string | null> {
+    const mergeItems = (updated: ShoppingItem[]) => {
+      const byId = new Map(updated.map((i) => [i.id, i]));
+      setShoppingList((prev) => prev.map((i) => byId.get(i.id) ?? i));
+    };
+    try {
+      if (scope === "list") {
+        mergeItems(await editShoppingItemsAction(line.ids, edit));
+        showToast("Updated on this list.");
+        return null;
+      }
+      const result = await saveShoppingLineToLibraryAction(line.ids, edit, line.libraryId);
+      if ("error" in result) return result.error;
+      mergeItems(result.items);
+      setIngredientLibrary((prev) =>
+        [...prev.filter((i) => i.id !== result.ingredient.id), result.ingredient].sort((a, b) => a.name.localeCompare(b.name))
+      );
+      if (result.recipes.length > 0) {
+        const byId = new Map(result.recipes.map((r) => [r.id, r]));
+        setRecipes((prev) => prev.map((r) => byId.get(r.id) ?? r));
+      }
+      const n = result.recipes.length;
+      showToast(n > 0 ? `Saved to the library — renamed in ${n} recipe${n === 1 ? "" : "s"}.` : "Saved to the ingredient library.");
+      return null;
+    } catch {
+      return "Couldn't save that — try again.";
+    }
+  }
+
   async function addRegular(name: string) {
     try {
       const saved = await addShoppingRegularAction(name);
@@ -719,6 +754,7 @@ export default function LarderApp({
             onAddRegular={addRegular}
             onRemoveRegular={removeRegular}
             onAddRegularsToList={addRegularsToList}
+            onEditLine={editShoppingLine}
           />
         )}
       </main>
@@ -1578,12 +1614,17 @@ function RecipeDetail({
       </button>
 
       <div className="bg-amber-50 border border-stone-200 rounded-2xl p-6">
-        <RecipePhoto
-          src={recipe.imageUrl}
-          alt={recipe.name}
-          eager
-          className="w-full aspect-[16/9] max-h-80 object-cover rounded-xl border border-stone-200 mb-5"
-        />
+        {recipe.imageUrl && (
+          <div className="relative mb-5">
+            <RecipePhoto
+              src={recipe.imageUrl}
+              alt={recipe.name}
+              eager
+              className="w-full aspect-[16/9] max-h-80 object-cover rounded-xl border border-stone-200"
+            />
+            <SourceBadge url={recipe.sourceUrl} className="absolute top-3 left-3" />
+          </div>
+        )}
         <div className="flex items-start justify-between gap-4 flex-wrap">
           <div>
             <span className={`inline-block text-[11px] font-medium px-2 py-0.5 rounded-full mb-2 ${CATEGORY_STYLE[recipe.category]}`}>

@@ -33,6 +33,10 @@ export async function getAppData() {
     checked: row.checked,
     have: Boolean(row.have),
     source: row.source === "manual" || row.source === "regular" ? row.source : "recipe",
+    section: row.section ?? null,
+    buyLabel: row.buy_label ?? null,
+    buySize: row.buy_size == null ? null : Number(row.buy_size),
+    buySizeUnit: row.buy_size_unit ?? null,
   }));
 
   const initialIngredientLibrary: LibraryIngredient[] = (ingredientsRes.data || []).map((row) => ({

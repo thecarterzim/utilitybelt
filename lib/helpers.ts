@@ -209,3 +209,15 @@ export function recipeToText(recipe: Recipe): string {
   if (recipe.prepSteps?.trim()) lines.push("", "Prep ahead:", recipe.prepSteps.trim());
   return lines.join("\n");
 }
+
+// Which social platform a recipe came from, for the photo badge and the
+// "TikTok first" sort. Null for blogs, Trader Joe's, or no source.
+export function socialSource(url: string | null | undefined): "TikTok" | "Instagram" | null {
+  if (!url) return null;
+  try {
+    const host = new URL(url).hostname.replace(/^www\./, "");
+    if (host === "tiktok.com" || host.endsWith(".tiktok.com")) return "TikTok";
+    if (host === "instagram.com" || host.endsWith(".instagram.com")) return "Instagram";
+  } catch {}
+  return null;
+}

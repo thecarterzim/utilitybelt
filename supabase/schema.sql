@@ -169,3 +169,10 @@ create table if not exists shopping_regulars (
 );
 alter table shopping_regulars enable row level security;
 grant all on public.shopping_regulars to service_role;
+
+-- Shopping list "just this list" edits: per-row section and buy size that
+-- override the ingredient library's (migration 2026-11-28 overrides).
+alter table shopping_list_items add column if not exists section text;
+alter table shopping_list_items add column if not exists buy_label text;
+alter table shopping_list_items add column if not exists buy_size numeric;
+alter table shopping_list_items add column if not exists buy_size_unit text;

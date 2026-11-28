@@ -4,10 +4,12 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { BookOpen, ChevronDown, Link as LinkIcon, Pencil, Plus, Search } from "lucide-react";
 import { EmptyState } from "@/components/EmptyState";
 import { RecipePhoto } from "@/components/RecipePhoto";
+import { SourceBadge } from "@/components/SourceBadge";
 import { CATEGORIES, CATEGORY_INK, CATEGORY_RAIL } from "@/lib/constants";
+import { socialSource } from "@/lib/helpers";
 import type { Recipe } from "@/lib/types";
 
-type SortMode = "name" | "ingredients";
+type SortMode = "name" | "ingredients" | "tiktok";
 
 export function RecipesView({
   recipes,
@@ -49,6 +51,9 @@ export function RecipesView({
     const copy = [...recipes];
     if (sortMode === "ingredients") {
       copy.sort((a, b) => b.ingredients.length - a.ingredients.length);
+    } else if (sortMode === "tiktok") {
+      const isTikTok = (r: Recipe) => (socialSource(r.sourceUrl) === "TikTok" ? 0 : 1);
+      copy.sort((a, b) => isTikTok(a) - isTikTok(b) || a.name.localeCompare(b.name));
     } else {
       copy.sort((a, b) => a.name.localeCompare(b.name));
     }
@@ -145,6 +150,7 @@ export function RecipesView({
           >
             <option value="name">Sort: name (A–Z)</option>
             <option value="ingredients">Sort: most ingredients</option>
+            <option value="tiktok">Sort: TikTok first</option>
           </select>
           <ChevronDown size={12} className="absolute right-0 top-1/2 -translate-y-1/2 text-black/35 pointer-events-none" />
         </div>
@@ -172,11 +178,16 @@ export function RecipesView({
                   onClick={() => onOpen(r.id)}
                   className="text-left flex flex-col bg-[#fdf9ec] border border-[#f0dd9c] rounded-[14px] overflow-hidden hover:border-[#e6cf7d] hover:bg-[#fffdf4] transition-colors"
                 >
-                  <RecipePhoto
-                    src={r.imageUrl}
-                    alt={r.name}
-                    className="w-full aspect-[16/10] object-cover border-b border-[#f0dd9c]"
-                  />
+                  {r.imageUrl && (
+                    <div className="relative">
+                      <RecipePhoto
+                        src={r.imageUrl}
+                        alt={r.name}
+                        className="w-full aspect-[16/10] object-cover border-b border-[#f0dd9c]"
+                      />
+                      <SourceBadge url={r.sourceUrl} className="absolute top-2.5 left-2.5" />
+                    </div>
+                  )}
                   <div className="flex flex-1">
                   <span className="w-1.5 flex-none" style={{ background: rail }} />
                   <div className="flex-1 p-[18px] min-w-0">
@@ -187,6 +198,7 @@ export function RecipesView({
                       >
                         {r.category}
                       </span>
+                      {!r.imageUrl && <SourceBadge url={r.sourceUrl} />}
                       <span className="ml-auto text-[11.5px] text-black/40 whitespace-nowrap">
                         {r.ingredients.length} ingredients
                       </span>

@@ -32,9 +32,34 @@ export function libraryByName(library: LibraryIngredient[]): Map<string, Library
   return new Map(library.map((l) => [l.name.trim().toLowerCase(), l]));
 }
 
-export function sectionFor(entry: LibraryIngredient | undefined): ShoppingSection {
+export function sectionFor(entry: { section?: string | null } | undefined): ShoppingSection {
   const s = entry?.section;
   return s && (SHOPPING_SECTIONS as readonly string[]).includes(s) ? (s as ShoppingSection) : "Other";
+}
+
+type BuySize = { buyLabel: string; buySize: number; buySizeUnit: string };
+
+function buySizeOf(x: { buyLabel?: string | null; buySize?: number | null; buySizeUnit?: string | null } | undefined): BuySize | null {
+  return x?.buyLabel && x.buySize && x.buySize > 0 && x.buySizeUnit
+    ? { buyLabel: x.buyLabel, buySize: x.buySize, buySizeUnit: x.buySizeUnit }
+    : null;
+}
+
+// What to buy for these amounts: "3 boxes", "≥ 2 heads" when some amounts
+// can't be converted to the package unit, "" when nothing converts.
+export function buyAmountFor(amounts: { quantity: number; unit: string }[], buy: BuySize | null): string {
+  if (!buy || amounts.length === 0) return "";
+  let total = 0;
+  let allConverted = true;
+  for (const a of amounts) {
+    const c = convert(a.quantity, a.unit, buy.buySizeUnit);
+    if (c === null) allConverted = false;
+    else total += c;
+  }
+  if (total <= 0) return "";
+  // Round up to whole packages, forgiving float dust (2.0000001 → 2).
+  const n = Math.max(1, Math.ceil(total / buy.buySize - 1e-6));
+  return `${allConverted ? "" : "≥ "}${n} ${pluralize(buy.buyLabel, n)}`;
 }
 
 export type ShoppingLine = {
@@ -49,6 +74,14 @@ export type ShoppingLine = {
   buyAmount: string;
   recipes: string[];
   section: ShoppingSection;
+  // The matching ingredient library entry, if any.
+  libraryId: string | null;
+  // The buy size in effect (the line's own edit, else the library's).
+  buy: BuySize | null;
+  // Recipe amounts, for previewing a buy-size edit.
+  amounts: { quantity: number; unit: string }[];
+  // True when this line has its own "just this list" section or buy size.
+  hasOverride: boolean;
 };
 
 // One line per ingredient name among the given (to-buy) rows.
@@ -63,22 +96,10 @@ export function groupShoppingLines(items: ShoppingItem[], library: LibraryIngred
   return [...groups.entries()].map(([key, rows]) => {
     const entry = byName.get(key);
     const amounts = rows.filter((r) => r.unit && r.quantity > 0);
-
-    let buyAmount = "";
-    if (entry?.buyLabel && entry.buySize && entry.buySizeUnit && amounts.length > 0) {
-      let total = 0;
-      let allConverted = true;
-      for (const r of amounts) {
-        const c = convert(r.quantity, r.unit, entry.buySizeUnit);
-        if (c === null) allConverted = false;
-        else total += c;
-      }
-      if (total > 0) {
-        // Round up to whole packages, forgiving float dust (2.0000001 → 2).
-        const n = Math.max(1, Math.ceil(total / entry.buySize - 1e-6));
-        buyAmount = `${allConverted ? "" : "≥ "}${n} ${pluralize(entry.buyLabel, n)}`;
-      }
-    }
+    // A "just this list" edit on any of the line's rows wins over the library.
+    const override = rows.find((r) => r.section || buySizeOf(r));
+    const buy = buySizeOf(override) ?? buySizeOf(entry);
+    const buyAmount = buyAmountFor(amounts, buy);
 
     return {
       key,
@@ -89,7 +110,11 @@ export function groupShoppingLines(items: ShoppingItem[], library: LibraryIngred
       recipeAmount: amounts.map((r) => `${formatNumber(r.quantity)} ${r.unit}`).join(" + "),
       buyAmount,
       recipes: [...new Set(rows.flatMap((r) => r.recipes || []))],
-      section: sectionFor(entry),
+      section: override?.section ? sectionFor(override) : sectionFor(entry),
+      libraryId: entry?.id ?? null,
+      buy,
+      amounts: amounts.map((r) => ({ quantity: r.quantity, unit: r.unit })),
+      hasOverride: !!override,
     };
   });
 }
