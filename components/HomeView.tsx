@@ -72,7 +72,7 @@ export function HomeView({
         <div className="flex items-start justify-between gap-6 flex-wrap">
           <div>
             <div className="text-[10.5px] tracking-[.14em] uppercase font-semibold text-[#8a6a10] mb-1.5">
-              This week
+              Weekly plan
             </div>
             <div className="font-display text-[27px] font-semibold tracking-tight text-stone-900">{dayLabel}</div>
           </div>
@@ -121,7 +121,7 @@ export function HomeView({
           onClick={() => setView("week")}
           className="mt-4 text-[13.5px] font-semibold text-[#0f4a35] hover:underline"
         >
-          {weekCount === 0 ? "Plan this week →" : "Open this week →"}
+          {weekCount === 0 ? "Plan the week →" : "Open the weekly plan →"}
         </button>
       </div>
 
@@ -168,7 +168,7 @@ export function HomeView({
           </div>
           <div className="flex flex-col gap-2.5">
             <div className="flex items-baseline justify-between">
-              <span className="text-sm text-black/70">Recipes this week</span>
+              <span className="text-sm text-black/70">Recipes in the plan</span>
               <span className="font-display text-[17px] font-semibold tabular-nums">{weekCount}</span>
             </div>
             <div className="flex items-baseline justify-between">
@@ -196,7 +196,7 @@ export function HomeView({
           }}
         />
         <ActionCard
-          title="Plan this week"
+          title="Weekly plan"
           subtitle="Pick recipes, build the list"
           Icon={CalendarDays}
           tileColor="#b0430c"

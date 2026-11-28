@@ -3,11 +3,12 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { BookOpen, ChevronDown, Link as LinkIcon, Pencil, Plus, Search, Sparkles } from "lucide-react";
 import { EmptyState } from "@/components/EmptyState";
+import { AddToPlanButton } from "@/components/AddToPlanButton";
 import { RecipePhoto } from "@/components/RecipePhoto";
 import { SourceBadge } from "@/components/SourceBadge";
 import { CATEGORIES, CATEGORY_INK, CATEGORY_RAIL } from "@/lib/constants";
 import { socialSource } from "@/lib/helpers";
-import type { Recipe } from "@/lib/types";
+import type { Recipe, WeekBucket, WeekItem } from "@/lib/types";
 
 type SortMode = "name" | "ingredients" | "tiktok";
 
@@ -23,6 +24,9 @@ export function RecipesView({
   onImport,
   onDescribe,
   onManageIngredients,
+  weekItems,
+  onAddToPlan,
+  onRemoveFromPlan,
 }: {
   recipes: Recipe[];
   allRecipesCount: number;
@@ -35,6 +39,9 @@ export function RecipesView({
   onImport: () => void;
   onDescribe: () => void;
   onManageIngredients: () => void;
+  weekItems: WeekItem[];
+  onAddToPlan: (bucket: WeekBucket, recipeId: string) => void;
+  onRemoveFromPlan: (weekItemId: string) => void;
 }) {
   const [sortMode, setSortMode] = useState<SortMode>("name");
   const [addOpen, setAddOpen] = useState(false);
@@ -188,13 +195,32 @@ export function RecipesView({
               const rail = CATEGORY_RAIL[r.category] ?? "#8a9bb0";
               const ink = CATEGORY_INK[r.category] ?? "#46505c";
               return (
-                <button
+                // A div acting as a button, since the card holds its own
+                // "Add to plan" button (buttons can't nest).
+                <div
                   key={r.id}
+                  role="button"
+                  tabIndex={0}
                   onClick={() => onOpen(r.id)}
-                  className="text-left flex flex-col bg-[#fdf9ec] border border-[#f0dd9c] rounded-[14px] overflow-hidden hover:border-[#e6cf7d] hover:bg-[#fffdf4] transition-colors"
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" || e.key === " ") {
+                      e.preventDefault();
+                      onOpen(r.id);
+                    }
+                  }}
+                  className="relative cursor-pointer text-left flex flex-col bg-[#fdf9ec] border border-[#f0dd9c] rounded-[14px] hover:border-[#e6cf7d] hover:bg-[#fffdf4] transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-700"
                 >
+                  <div className="absolute top-2.5 right-2.5 z-10">
+                    <AddToPlanButton
+                      recipeId={r.id}
+                      weekItems={weekItems}
+                      onAdd={onAddToPlan}
+                      onRemove={onRemoveFromPlan}
+                      variant="icon"
+                    />
+                  </div>
                   {r.imageUrl && (
-                    <div className="relative">
+                    <div className="relative rounded-t-[13px] overflow-hidden">
                       <RecipePhoto
                         src={r.imageUrl}
                         alt={r.name}
@@ -204,7 +230,10 @@ export function RecipesView({
                     </div>
                   )}
                   <div className="flex flex-1">
-                  <span className="w-1.5 flex-none" style={{ background: rail }} />
+                  <span
+                    className={`w-1.5 flex-none rounded-bl-[13px] ${r.imageUrl ? "" : "rounded-tl-[13px]"}`}
+                    style={{ background: rail }}
+                  />
                   <div className="flex-1 p-[18px] min-w-0">
                     <div className="flex items-baseline gap-2.5 mb-2.5">
                       <span
@@ -214,7 +243,7 @@ export function RecipesView({
                         {r.category}
                       </span>
                       {!r.imageUrl && <SourceBadge url={r.sourceUrl} />}
-                      <span className="ml-auto text-[11.5px] text-black/40 whitespace-nowrap">
+                      <span className={`ml-auto text-[11.5px] text-black/40 whitespace-nowrap ${r.imageUrl ? "" : "mr-10"}`}>
                         {r.ingredients.length} ingredients
                       </span>
                     </div>
@@ -226,7 +255,7 @@ export function RecipesView({
                     </div>
                   </div>
                   </div>
-                </button>
+                </div>
               );
             })}
           </div>

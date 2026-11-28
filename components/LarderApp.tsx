@@ -51,6 +51,7 @@ import {
 import { ConfirmModal } from "@/components/ConfirmModal";
 import CookingMode from "@/components/CookingMode";
 import { HomeView } from "@/components/HomeView";
+import { AddToPlanButton } from "@/components/AddToPlanButton";
 import { RecipePhoto } from "@/components/RecipePhoto";
 import { SourceBadge } from "@/components/SourceBadge";
 import { RecipesView } from "@/components/RecipesView";
@@ -383,7 +384,7 @@ export default function LarderApp({
       const saved = await syncShoppingListAction(buildShoppingItems(weekItems, recipes, ingredientLibrary));
       setShoppingList(saved);
       setView("shoppingList");
-      showToast(saved.length ? "Shopping list ready." : "Nothing in this week yet — add some recipes first.");
+      showToast(saved.length ? "Shopping list ready." : "Nothing in the weekly plan yet — add some recipes first.");
     } catch {
       showToast("Couldn't build the shopping list — try again.");
     }
@@ -661,6 +662,9 @@ export default function LarderApp({
             }}
             onImport={() => setView("importRecipe")}
             onDescribe={() => setView("describeRecipe")}
+            weekItems={weekItems}
+            onAddToPlan={addWeekItem}
+            onRemoveFromPlan={removeWeekItem}
             onManageIngredients={() => setView("ingredientLibrary")}
           />
         )}
@@ -711,6 +715,9 @@ export default function LarderApp({
                 onDelete={() => setConfirmDeleteId(recipe.id)}
                 onPrint={() => showToast("4×6 label export is coming in a future version.")}
                 onCopyLink={() => copyRecipeLink(recipe.id)}
+                weekItems={weekItems}
+                onAddToPlan={addWeekItem}
+                onRemoveFromPlan={removeWeekItem}
                 onStartCooking={(multiplier) =>
                   setCookingSession({
                     recipe,
@@ -783,7 +790,7 @@ export default function LarderApp({
 
       {confirmDeleteId && (
         <ConfirmModal
-          message="Delete this recipe? It'll be removed from this week too."
+          message="Delete this recipe? It'll be removed from the weekly plan too."
           onCancel={() => setConfirmDeleteId(null)}
           onConfirm={() => deleteRecipe(confirmDeleteId)}
         />
@@ -814,7 +821,7 @@ function NavItems({
   const items: { key: View; label: string; Icon: typeof HomeIcon }[] = [
     { key: "home", label: "Home", Icon: HomeIcon },
     { key: "browse", label: "Recipes", Icon: BookOpen },
-    { key: "week", label: "This Week", Icon: CalendarDays },
+    { key: "week", label: "Weekly Plan", Icon: CalendarDays },
     { key: "shoppingList", label: "Shopping", Icon: ShoppingCart },
   ];
   const isRow = orientation === "row";
@@ -1647,6 +1654,9 @@ function RecipeDetail({
   onPrint,
   onCopyLink,
   onStartCooking,
+  weekItems,
+  onAddToPlan,
+  onRemoveFromPlan,
 }: {
   recipe: Recipe;
   onBack: () => void;
@@ -1655,6 +1665,9 @@ function RecipeDetail({
   onPrint: () => void;
   onCopyLink: () => void;
   onStartCooking: (servingMultiplier: number) => void;
+  weekItems: WeekItem[];
+  onAddToPlan: (bucket: WeekBucket, recipeId: string) => void;
+  onRemoveFromPlan: (weekItemId: string) => void;
 }) {
   const [multiplier, setMultiplier] = useState(1);
   const steps = parseInstructionSteps(recipe.instructions);
@@ -1726,6 +1739,12 @@ function RecipeDetail({
             >
               <ChefHat size={15} /> Start cooking
             </button>
+            <AddToPlanButton
+              recipeId={recipe.id}
+              weekItems={weekItems}
+              onAdd={onAddToPlan}
+              onRemove={onRemoveFromPlan}
+            />
             <button
               onClick={onCopyLink}
               title="Copy a link to this recipe"

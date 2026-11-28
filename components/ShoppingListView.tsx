@@ -277,7 +277,7 @@ export function ShoppingListView({
                   <div className="absolute right-0 mt-2 w-56 bg-white border border-black/[0.09] rounded-2xl shadow-lg p-1.5 z-30">
                     <MenuItem
                       icon={<RefreshCw size={15} />}
-                      label="Rebuild from plan"
+                      label="Rebuild from weekly plan"
                       onClick={() => {
                         setMenuOpen(false);
                         onRebuild();
@@ -326,7 +326,7 @@ export function ShoppingListView({
       )}
 
       {isEmpty ? (
-        <EmptyState title="No shopping list yet" body="Plan some meals for the week, then build your list from there." />
+        <EmptyState title="No shopping list yet" body="Add recipes to the weekly plan, then build your list from there." />
       ) : (
         <div className="space-y-4">
           {lines.length === 0 && (
@@ -432,7 +432,7 @@ export function ShoppingListView({
 
       {confirmClear && (
         <ConfirmModal
-          message="Clear the whole shopping list? Everything on it goes, including things you added by hand. Rebuild from plan brings the recipe items back."
+          message="Clear the whole shopping list? Everything on it goes, including things you added by hand. Rebuild from weekly plan brings the recipe items back."
           confirmLabel="Clear list"
           onCancel={() => setConfirmClear(false)}
           onConfirm={() => {

@@ -46,7 +46,7 @@ export function WeekView({
     <div>
       <div className="flex items-start justify-between gap-4 flex-wrap mb-5">
         <div>
-          <h1 className="font-display text-3xl text-stone-900">This week</h1>
+          <h1 className="font-display text-3xl text-stone-900">Weekly plan</h1>
           <p className="text-stone-500 text-sm mt-1">
             {totalRecipes === 0
               ? "Pick the recipes you're cooking this week."
@@ -114,7 +114,7 @@ export function WeekView({
                     <button
                       onClick={() => onRemove(item.id)}
                       className="w-7 h-7 flex items-center justify-center rounded-full text-stone-400 hover:bg-stone-100 hover:text-stone-700 flex-shrink-0"
-                      title="Remove from this week"
+                      title="Remove from the plan"
                     >
                       <X size={13} />
                     </button>
@@ -241,7 +241,7 @@ function WeekRecipePicker({
 }) {
   const [query, setQuery] = useState("");
   const [category, setCategory] = useState(BUCKET_DEFAULT_CATEGORY[bucket]);
-  const label = WEEK_BUCKETS.find((b) => b.key === bucket)?.label ?? "This week";
+  const label = WEEK_BUCKETS.find((b) => b.key === bucket)?.label ?? "Weekly plan";
 
   const filtered = recipes.filter((r) => {
     const matchesQuery = r.name.toLowerCase().includes(query.toLowerCase());
